@@ -75,7 +75,7 @@ def check(skip_git=False):
         base = parts[-1]
         sensitive = (
             base.startswith(".env")
-            or base == "config.yml"
+            or (base == "config.yml" and name != ".github/ISSUE_TEMPLATE/config.yml")
             or (base.startswith("config.yml.") and name != "config.yml.example")
             or any(part in {"node_modules", "db", "logs", "uploads", "backups"} for part in parts)
             or any(fnmatch.fnmatch(base, pattern) for pattern in (

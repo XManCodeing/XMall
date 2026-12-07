@@ -4,7 +4,7 @@ XMall 是面向数字商品销售的全栈商城，包含 Go 后端、用户商�
 
 本项目基于 Dujiao-Next 持续二次开发，重点改进数据库兼容性、Telegram 购物与履约、用户端体验，以及部署、更新和运维流程。XMall 为独立维护的非官方衍生版本。
 
-[源码仓库](https://github.com/XManCodeing/XMall) · [版本下载](https://github.com/XManCodeing/XMall/releases) · [问题反馈](https://github.com/XManCodeing/XMall/issues) · [许可证](LICENSE)
+[源码仓库](https://github.com/XManCodeing/XMall) · [版本下载](https://github.com/XManCodeing/XMall/releases) · [反馈 Bug / 提功能建议](https://github.com/XManCodeing/XMall/issues/new/choose) · [Telegram 讨论群 @gitxmall](https://t.me/gitxmall) · [许可证](LICENSE)
 
 ## 功能概览
 

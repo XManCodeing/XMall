@@ -1,5 +1,6 @@
 .vscode/
 config.yml
+!/.github/ISSUE_TEMPLATE/config.yml
 .idea
 db
 uploads

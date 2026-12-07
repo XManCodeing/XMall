@@ -1,0 +1,43 @@
+name: Bug 反馈
+description: 报告 XMall 的错误或异常，提供能复现问题的最短步骤。
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先[搜索已有 Issue](https://github.com/XManCodeing/XMall/issues)。安装、配置和使用问题也可以到 [Telegram 讨论群 @gitxmall](https://t.me/gitxmall) 交流。
+        Issue 是公开的：请勿上传完整配置、数据库、支付链接或二维码；日志和截图请遮盖密钥、Bot Token 及用户信息。
+  - type: input
+    id: version
+    attributes:
+      label: XMall 版本或构建提交
+      description: 发行包请填版本号，知道构建提交时请一并填写；源码部署可填写 git rev-parse --short HEAD 的结果。
+      placeholder: 例如 v1.5.0（8ecf184）
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤
+      description: 从哪个页面或 Bot 命令开始？按顺序写出触发问题的操作。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 具体发生了什么？如果有报错，请提供脱敏后的原文。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 相关环境、截图或日志（选填）
+      description: 只填与问题有关的信息。例如页面布局问题请注明商城主题、设备和浏览器；部署问题请注明系统、部署方式和数据库版本。
