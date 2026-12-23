@@ -14,6 +14,7 @@ import (
 	"time"
 
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
+	groupdomain "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	membership "github.com/XManCodeing/XMall/internal/modules/telegram/membership/contract"
 	runtime "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 )
@@ -592,7 +593,7 @@ func (bridge *Runtime) Handle(ctx context.Context, bot uint, update runtime.Upda
 	if bridge.Service == nil || bridge.Groups == nil || bridge.Routes == nil {
 		return nil, membership.ErrCapability
 	}
-	if bot == 0 || update.ID <= 0 || update.ChatID >= 0 || update.ChatType != "supergroup" || (update.Type != "chat_join_request" && update.Type != "chat_member") {
+	if bot == 0 || update.ID <= 0 || update.ChatID >= 0 || (update.ChatType != "supergroup" && update.ChatType != "channel") || (update.Type != "chat_join_request" && update.Type != "chat_member") {
 		return nil, nil
 	}
 	targets, total, err := bridge.Groups.List(ctx, groups.Filter{BotID: bot, Purpose: "membership", ChatID: update.ChatID, Page: 1, PageSize: 2})
@@ -606,36 +607,45 @@ func (bridge *Runtime) Handle(ctx context.Context, bot uint, update runtime.Upda
 		return nil, membership.ErrConflict
 	}
 	target := targets[0]
+	if target.ID == 0 || target.Purpose != "membership" || target.BotInstanceID != bot || target.TelegramChatID != update.ChatID || !groupdomain.MatchesMembershipChat(target.TargetKind, update.ChatType) {
+		return nil, nil
+	}
 	if target.RecoveryTaskID != 0 {
 		if bridge.Recovery == nil {
 			return nil, membership.ErrCapability
 		}
 		return nil, bridge.Recovery.Receive(ctx, bot, target.ID, update)
 	}
-	if update.Type == "chat_join_request" {
-		return nil, bridge.receiveJoin(ctx, bot, update)
-	}
-	event := update.Member
-	if event == nil || event.Subject.ID <= 0 || event.Subject.IsBot || event.New.User.ID != event.Subject.ID || event.Date <= 0 {
-		return nil, nil
-	}
 	route, err := bridge.Routes.MembershipRoute(ctx, target.ID)
 	if err != nil {
 		return nil, err
 	}
-	if route.BotID != bot || route.ChatID != update.ChatID {
+	if route.TargetID != target.ID || route.BotID != bot || route.ChatID != update.ChatID || route.RouteVersion == 0 || route.RouteVersion != target.RouteVersion || route.Generation == 0 {
 		return nil, membership.ErrConflict
 	}
-	managedActor := false
+	var botTelegramID int64
 	if bridge.Bots != nil {
 		instance, identityErr := bridge.Bots.Get(ctx, bot)
 		if identityErr != nil {
 			return nil, identityErr
 		}
-		managedActor = instance != nil && instance.ID == bot && instance.TelegramID > 0 && instance.Generation == route.Generation && instance.Enabled && instance.Mode == "internal" && instance.State == "running" && event.Operator.IsBot && event.Operator.ID == instance.TelegramID
+		if instance != nil && instance.ID == bot && instance.TelegramID > 0 && instance.Generation == route.Generation && instance.Enabled && instance.Mode == "internal" && instance.State == "running" {
+			botTelegramID = instance.TelegramID
+		}
+	}
+	if update.Type == "chat_join_request" {
+		join, ok := membership.MembershipJoinFromUpdate(bot, botTelegramID, update)
+		if !ok {
+			return nil, nil
+		}
+		return nil, bridge.Service.ReceiveMembershipJoin(ctx, join)
+	}
+	event := update.Member
+	if event == nil || event.Subject.ID <= 0 || event.Subject.IsBot || event.New.User.ID != event.Subject.ID || event.New.User.IsBot || event.Date <= 0 {
+		return nil, nil
 	}
 	_, err = bridge.Service.ObserveMembership(ctx, membership.AccessObservation{
-		ActorIsManagedBot: managedActor,
+		ActorIsManagedBot: botTelegramID > 0 && event.Operator.IsBot && event.Operator.ID == botTelegramID,
 		TargetID:          target.ID, BotID: bot, ChatID: update.ChatID, RouteVersion: route.RouteVersion,
 		TelegramID: event.Subject.ID, Status: event.New.Status, IsMember: event.New.IsMember,
 		ObservedAt: time.Unix(event.Date, 0).UTC(), Sequence: update.ID, Source: "chat_member",
@@ -645,20 +655,4 @@ func (bridge *Runtime) Handle(ctx context.Context, bot uint, update runtime.Upda
 		return nil, nil
 	}
 	return nil, err
-}
-
-// receiveJoin forwards the actual applicant and invite, never the temporary user_chat_id private capability.
-func (bridge *Runtime) receiveJoin(ctx context.Context, bot uint, update runtime.Update) error {
-	event := update.JoinRequest
-	if event == nil || event.User.ID <= 0 || event.User.IsBot || event.Date <= 0 {
-		return nil
-	}
-	link := ""
-	if event.InviteLink != nil && event.InviteLink.CreatesJoinRequest && !event.InviteLink.IsRevoked {
-		link = event.InviteLink.InviteLink
-	}
-	return bridge.Service.ReceiveMembershipJoin(ctx, membership.AccessJoinRequest{
-		BotID: bot, UpdateID: update.ID, ChatID: update.ChatID, TelegramID: event.User.ID,
-		InviteLink: link, ReceivedAt: time.Unix(event.Date, 0).UTC(),
-	})
 }

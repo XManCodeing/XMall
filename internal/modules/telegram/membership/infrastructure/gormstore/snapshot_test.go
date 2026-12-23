@@ -29,7 +29,19 @@ import (
 // TestQuotationEmptyProjectionAllowsIdentityMigration exercises the real overlap
 // precheck before migration; a quotation must not become a purchased asset conflict.
 func TestQuotationEmptyProjectionAllowsIdentityMigration(t *testing.T) {
+	for _, kind := range []string{"group", "channel"} {
+		t.Run(kind, func(t *testing.T) { checkQuotationIdentityMigration(t, kind) })
+	}
+}
+
+func checkQuotationIdentityMigration(t *testing.T, kind string) {
+	t.Helper()
 	store, db, input := ledgerSetup(t)
+	if kind == "channel" {
+		if err := db.Model(&gd.Target{}).Where("id = ?", 1).Updates(map[string]any{"target_kind": kind, "obs_chat_type": kind, "obs_channel_visibility": "private"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	ctx := context.Background()
 	if err := store.GrantPaid(ctx, input); err != nil {
 		t.Fatal(err)
@@ -468,6 +480,82 @@ func paymentCheck(t *testing.T, db *gorm.DB, now time.Time) error {
 		_, err = checkout.(c.PaymentPreflight).CheckPayment(context.Background(), order, now)
 		return err
 	})
+}
+
+// TestChannelPaymentRecheck uses the ledger-backed payment gate before and after a channel changes.
+func TestChannelPaymentRecheck(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ids    []uint
+		change map[string]any
+	}{
+		{"single_public", []uint{2}, map[string]any{"obs_channel_visibility": "public"}},
+		{"multi_unknown", []uint{1, 2}, map[string]any{"obs_channel_visibility": "unknown"}},
+		{"mixed_lost_invite", []uint{1, 2}, map[string]any{"obs_can_invite_users": false}},
+		{"mixed_lost_restrict", []uint{1, 2}, map[string]any{"obs_can_restrict_members": false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, db, now := snapshotSetup(t)
+			if err := db.AutoMigrate(s.LedgerModels()...); err != nil {
+				t.Fatal(err)
+			}
+			channels := []uint{2}
+			if tc.name == "multi_unknown" {
+				channels = tc.ids
+			}
+			if err := db.Model(&gd.Target{}).Where("id IN ?", channels).Updates(map[string]any{"target_kind": "channel", "obs_chat_type": "channel", "obs_channel_visibility": "private"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			config := input()
+			config.TargetIDs = tc.ids
+			if _, err := store.SaveConfig(context.Background(), config, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&d.ProductConfig{}).Where("product_id = ?", 1).Update("enabled", true).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := insert(t, db, snapshotInput(), now); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&od.OrderItem{}).Where("id = ?", 12).Update("product_id", 99).Error; err != nil {
+				t.Fatal(err)
+			}
+			preflight := func() error {
+				return db.Transaction(func(tx *gorm.DB) error {
+					order, err := os.UseTransaction(tx, "test-guest-credential-secret-with-32-bytes").Orders().GetByIDForUpdateWithChildren(9)
+					if err != nil {
+						return err
+					}
+					checkout, err := s.CheckoutWithLedgerInTransaction(tx)
+					if err != nil {
+						return err
+					}
+					member, err := checkout.(c.PaymentPreflight).CheckPayment(context.Background(), order, now)
+					if !member && err == nil {
+						return c.ErrInvalid
+					}
+					return err
+				})
+			}
+			if err := preflight(); err != nil {
+				t.Fatal("private channel payment", err)
+			}
+			if err := db.Model(&gd.Target{}).Where("id = ?", 2).Updates(tc.change).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := preflight(); !errors.Is(err, c.ErrCapability) {
+				t.Fatal("historical order bypassed current capability check", err)
+			}
+			if err := db.Model(&od.OrderItem{}).Where("id = ?", 12).Update("product_id", 1).Error; err != nil {
+				t.Fatal(err)
+			}
+			line := snapshotInput()
+			line.OrderItemID = 12
+			if _, err := insert(t, db, line, now); !errors.Is(err, c.ErrCapability) {
+				t.Fatal("new order bypassed current capability check", err)
+			}
+		})
+	}
 }
 
 // TestPaymentUsesHistoricalSnapshot 覆盖混合父子单、删商品/改套餐、身份代次和群能力。

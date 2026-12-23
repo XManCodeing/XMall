@@ -16,7 +16,10 @@ type Handler struct{ service *a.Service }
 func New(s *a.Service) *Handler { return &Handler{service: s} }
 func fail(ctx *gin.Context, err error) {
 	status, key, kind := 500, "error.internal_error", "internal"
+	var rejection c.ChannelRejection
 	switch {
+	case errors.As(err, &rejection):
+		status, key, kind = 422, "error.telegram_group_capability", string(rejection)
 	case errors.Is(err, c.ErrChatUnresolved):
 		status, key, kind = 422, "error.telegram_group_capability", "chat_id_unresolved"
 	case errors.Is(err, c.ErrChatAmbiguous):

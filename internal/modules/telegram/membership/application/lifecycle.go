@@ -146,7 +146,7 @@ func (service *Lifecycle) execute(ctx context.Context, operation *d.AccessOperat
 	member := service.Platform.GetMembershipMember(callCtx, c.AccessJoinAction{Route: route, TelegramID: operation.TelegramID})
 	cancel()
 	if member.Outcome != c.AccessSucceeded {
-		return service.finish(ctx, operation, lifecycleResult("retryable", operation.LifecyclePhase, "unavailable"))
+		return service.finish(ctx, operation, lifecycleMemberFailure(operation.LifecyclePhase, member))
 	}
 	latest, current, err := service.prepare(ctx, operation)
 	if errors.Is(err, c.ErrPaymentEvidence) {
@@ -158,6 +158,15 @@ func (service *Lifecycle) execute(ctx context.Context, operation *d.AccessOperat
 	result := service.decide(operation, current, member)
 	result.Member, result.ObservedAt = &member, observedAt
 	return service.finish(ctx, operation, result)
+}
+
+// 读失败不得沿用成员状态或推进到写阶段；保留受控的限流分类和重试下限。
+func lifecycleMemberFailure(phase string, member c.AccessMemberResult) c.LifecycleResult {
+	result := lifecycleResult(c.AccessRetryable, phase, "unavailable")
+	if member.Outcome == c.AccessRetryable && member.ErrorClass == "rate_limited" {
+		result.AccessAPIResult = member.AccessAPIResult
+	}
+	return result
 }
 
 // lifecycleResult creates a phase conclusion using fixed, secret-free review categories.
@@ -226,7 +235,7 @@ func (service *Lifecycle) effect(ctx context.Context, operation *d.AccessOperati
 	member := service.Platform.GetMembershipMember(callCtx, c.AccessJoinAction{Route: route, TelegramID: operation.TelegramID})
 	cancel()
 	if member.Outcome != c.AccessSucceeded {
-		return service.finish(ctx, operation, lifecycleResult("retryable", operation.LifecyclePhase, "unavailable"))
+		return service.finish(ctx, operation, lifecycleMemberFailure(operation.LifecyclePhase, member))
 	}
 	if member.Status == "administrator" || member.Status == "creator" {
 		return service.finish(ctx, operation, lifecycleResult("needs_review", operation.LifecyclePhase, "administrator_member"))

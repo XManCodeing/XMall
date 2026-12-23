@@ -135,7 +135,6 @@ func (v *view) memberships(ctx context.Context, act action) error {
 	if len(page.Items) == 1 && act.ID == 0 && page.NextCursor == "" {
 		if _, ok := v.service.membership.(c.MembershipReader); ok {
 			target, _ := membershipID(page.Items[0].TargetID)
-			v.html("<b>" + html.EscapeString(short(page.Items[0].Title, 80)) + "</b>")
 			return v.existingMembership(ctx, action{Kind: "membership", ID: target, Owner: v.actor.UserID})
 		}
 	}
@@ -157,9 +156,29 @@ func (v *view) memberships(ctx context.Context, act action) error {
 	return nil
 }
 
+// membershipTargetName labels only a known current target, never a historical route.
+func (v *view) membershipTargetName(kind, name string) string {
+	if kind == "group" || kind == "channel" {
+		return text(v.actor.Locale, "membership_"+kind) + " · " + name
+	}
+	return name
+}
+
+func (v *view) membershipTitle(item c.MembershipGroup) string {
+	return v.membershipTargetName(item.TargetKind, short(item.Title, 80))
+}
+
+func (v *view) membershipApplyLabel(item c.MembershipGroup) string {
+	key := "membership_apply"
+	if item.TargetKind == "group" || item.TargetKind == "channel" {
+		key += "_" + item.TargetKind
+	}
+	return text(v.actor.Locale, key) + " · " + short(item.Title, 80)
+}
+
 // membershipItem escapes public names and shows no deadline for permanent rights.
 func (v *view) membershipItem(item c.MembershipGroup, cursor uint) {
-	title := short(item.Title, 80)
+	title := v.membershipTitle(item)
 	v.html("<b>" + html.EscapeString(title) + "</b>")
 	v.say(text(v.actor.Locale, "membership_"+item.State))
 	if item.Permanent {
@@ -172,7 +191,7 @@ func (v *view) membershipItem(item c.MembershipGroup, cursor uint) {
 		v.button(title, action{Kind: "membership", ID: target, Owner: v.actor.UserID})
 	} else if item.CanRequest {
 		target, _ := membershipID(item.TargetID) // Validated by membershipPage.
-		v.button(text(v.actor.Locale, "membership_apply")+" · "+title, action{Kind: "membership_request", ID: target, Owner: v.actor.UserID, Value: strconv.FormatUint(uint64(cursor), 10)})
+		v.button(v.membershipApplyLabel(item), action{Kind: "membership_request", ID: target, Owner: v.actor.UserID, Value: strconv.FormatUint(uint64(cursor), 10)})
 	}
 }
 
@@ -199,11 +218,14 @@ func (v *view) requestMembership(ctx context.Context, act action) error {
 	if err != nil {
 		return err
 	}
-	allowed := false
+	var selected c.MembershipGroup
 	for _, item := range page.Items {
-		allowed = allowed || (item.TargetID == strconv.FormatUint(uint64(act.ID), 10) && item.CanRequest)
+		if item.TargetID == strconv.FormatUint(uint64(act.ID), 10) && item.CanRequest {
+			selected = item
+			break
+		}
 	}
-	if !allowed {
+	if !selected.CanRequest {
 		return v.memberships(ctx, v.state.Current)
 	}
 	rt.AnswerCallback(ctx, text(v.actor.Locale, "processing"))
@@ -214,7 +236,7 @@ func (v *view) requestMembership(ctx context.Context, act action) error {
 	if result.State == "processing" || result.State == "recovering" {
 		v.trackMembershipPanel(act.ID)
 	}
-	if err := v.renderInvitation(result, act.ID); err != nil {
+	if err := v.renderInvitation(result, act.ID, selected); err != nil {
 		return err
 	}
 	v.membershipFooter(uint(cursor))
@@ -280,6 +302,29 @@ func (v *view) selectMembershipTerm(product *c.Product, skuID uint) error {
 	return c.ErrDenied
 }
 
+// membershipTargets keeps legacy names when types are missing or misaligned.
+func (v *view) membershipTargets(product *c.Product) {
+	groups, channels := 0, 0
+	for _, kind := range product.TargetKinds {
+		switch kind {
+		case "group":
+			groups++
+		case "channel":
+			channels++
+		}
+	}
+	if len(product.TargetKinds) != len(product.GroupNames) || groups+channels != len(product.GroupNames) || len(product.GroupNames) == 0 {
+		for _, name := range product.GroupNames {
+			v.say(name)
+		}
+		return
+	}
+	v.say(fmt.Sprintf(text(v.actor.Locale, "membership_includes"), groups, channels))
+	for i, name := range product.GroupNames {
+		v.say(v.membershipTargetName(product.TargetKinds[i], name))
+	}
+}
+
 // membershipPurchase renders only existing configured packages and always clears payable state.
 // product must already have passed public visibility and shared-config validation.
 func (v *view) membershipPurchase(product *c.Product) error {
@@ -308,9 +353,7 @@ func (v *view) membershipPurchase(product *c.Product) error {
 	v.panel().PhotoURL = product.Image
 	v.html("<b>" + html.EscapeString(short(product.Title, 100)) + "</b>")
 	v.say(text(v.actor.Locale, "membership_closed"))
-	for _, name := range product.GroupNames {
-		v.say(name)
-	}
+	v.membershipTargets(product)
 	v.say(text(v.actor.Locale, "membership_choose"))
 	start := len(v.panel().Buttons)
 	for _, sku := range configured {

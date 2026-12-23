@@ -38,6 +38,10 @@ test('only exact HTTPS Telegram private invitation URLs are accepted', () => {
 test('IDs remain strings; GET discards invite fields and unknown state fails closed', () => {
   const page = policy.parseMembershipPage({ items: [{ ...group, invite_url: 'https://t.me/+secret' }], next_cursor: 'opaque' })
   assert.equal(page.items[0]?.target_id, group.target_id)
+  for (const kind of ['group', 'channel', 'other', undefined]) {
+    const parsed = policy.parseMembershipPage({ items: [{ ...group, target_kind: kind }] })
+    assert.equal(parsed.items[0]?.target_kind, kind === 'other' ? undefined : kind)
+  }
   assert.equal(page.items[0]?.beneficiary_telegram_id, group.beneficiary_telegram_id)
   assert.equal('invite_url' in page.items[0]!, false)
   assert.equal(page.items[0]?.expires_at, undefined)

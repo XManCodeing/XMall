@@ -68,7 +68,7 @@ function formatExpiry(raw?: string): string {
       <ul class="divide-y">
         <li v-for="group in items" :key="group.target_id" class="grid min-w-0 gap-3 p-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] xl:items-center xl:gap-4">
           <div class="min-w-0">
-            <h3 class="break-words text-sm font-semibold text-foreground">{{ group.title }}</h3>
+            <h3 class="break-words text-sm font-semibold text-foreground">{{ group.target_kind ? t(`membershipPurchase.${group.target_kind}`, { name: group.title }) : group.title }}</h3>
             <p class="mt-1 break-all text-xs text-muted-foreground">{{ t('membershipGroups.identity', { id: group.beneficiary_telegram_id }) }}</p>
           </div>
           <p class="text-sm text-muted-foreground">
@@ -80,7 +80,7 @@ function formatExpiry(raw?: string): string {
           </div>
           <div class="xl:w-28">
             <Button v-if="invitations[group.target_id]?.invite_url" as-child class="min-h-11 w-full">
-              <a :href="invitations[group.target_id]?.invite_url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" @click="checkInvitation(group, $event)">{{ t('membershipGroups.apply') }}</a>
+              <a :href="invitations[group.target_id]?.invite_url" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" @click="checkInvitation(group, $event)">{{ t(group.target_kind === 'channel' ? 'membershipGroups.applyChannel' : group.target_kind === 'group' ? 'membershipGroups.applyGroup' : 'membershipGroups.apply') }}</a>
             </Button>
             <Button v-else class="min-h-11 w-full" :disabled="loading || !!requesting || !canRequestMembership(group)" @click="requestInvitation(group)">
               {{ requesting === group.target_id ? t('membershipGroups.requesting') : t('membershipGroups.getInvitation') }}

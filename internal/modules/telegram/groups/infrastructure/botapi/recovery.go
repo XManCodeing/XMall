@@ -58,14 +58,12 @@ func (a *Adapter) ProbeRecovery(ctx context.Context, in c.RecoveryProbeInput) (d
 		return empty, c.ErrCapability
 	}
 	now := time.Now().UTC()
-	observation := d.Observation{BotTelegramID: in.TelegramID, Generation: in.Generation, RouteVersion: in.RouteVersion,
-		ChatType: chat.Type, Title: chat.Title, IsForum: chat.IsForum, MemberStatus: member.Status,
-		IsMember:        member.Status == "administrator" || member.Status == "creator",
-		CanManageTopics: member.Permissions["can_manage_topics"], CanInviteUsers: member.Permissions["can_invite_users"], CanRestrictMembers: member.Permissions["can_restrict_members"],
-		State: "ready", Source: "recovery", CheckedAt: &now, ObservedAt: &now, LastSuccessAt: &now}
-	// Recovery must not bypass the same verified-self anonymous administrator gate.
-	if member.Status == "administrator" && member.IsAnonymous {
-		observation.State, observation.ErrorClass = "missing_permissions", "anonymous_admin"
+	result := chatObservation(chat, member, in.TelegramID, in.Generation)
+	observation := result.Observation
+	observation.RouteVersion, observation.State, observation.Source = in.RouteVersion, "ready", "recovery"
+	observation.CheckedAt, observation.ObservedAt, observation.LastSuccessAt = &now, &now, &now
+	if result.ErrorClass != "" {
+		observation.State, observation.ErrorClass = "missing_permissions", result.ErrorClass
 		observation.LastSuccessAt, observation.LastFailureAt = nil, &now
 	}
 	return observation, nil

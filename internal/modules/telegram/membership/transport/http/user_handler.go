@@ -17,6 +17,7 @@ var ErrAccessDenied = errors.New("membership access denied")
 // GroupItem exposes only the signed-in account's membership facts, never physical routes or invitation secrets.
 type GroupItem struct {
 	TargetID              string     `json:"target_id"`
+	TargetKind            string     `json:"target_kind,omitempty"`
 	Title                 string     `json:"title"`
 	BeneficiaryTelegramID string     `json:"beneficiary_telegram_id"`
 	Permanent             bool       `json:"permanent"`

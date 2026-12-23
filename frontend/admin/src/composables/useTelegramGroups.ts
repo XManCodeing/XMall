@@ -9,7 +9,9 @@ export function groupFresh(item: TelegramGroup, now = Date.now()) {
     && item.observation.route_version === item.route_version && !item.checking && !item.observation.error_class
 }
 export function groupReady(item: TelegramGroup, now = Date.now()) {
-  return groupFresh(item, now) && item.observation.state === 'ready' && !item.missing_capabilities?.length
+  const channelOK = item.target_kind !== 'channel' || (item.purpose === 'membership'
+    && item.observation.chat_type === 'channel' && item.observation.channel_visibility === 'private')
+  return channelOK && groupFresh(item, now) && item.observation.state === 'ready' && !item.missing_capabilities?.length
 }
 export function groupState(item: TelegramGroup, now = Date.now()) {
   if (item.checking) return 'checking'
@@ -26,7 +28,9 @@ export function validChatID(value: string) {
 }
 export function groupErrorKey(error: unknown) {
   const response = (error as { response?: { status?: number; data?: { error_class?: string } } })?.response
-  if (response?.data?.error_class === 'chat_id_unresolved') return 'chatUnresolved'
+  const kind = response?.data?.error_class
+  if (kind && ['channel_public', 'channel_visibility_unknown', 'channel_guard_unsupported', 'channel_direct_messages', 'target_kind_mismatch'].includes(kind)) return `values.${kind}`
+  if (kind === 'chat_id_unresolved') return 'chatUnresolved'
   if (response?.data?.error_class === 'chat_id_ambiguous') return 'chatAmbiguous'
   if (response?.data?.error_class === 'capability_unavailable') return 'capabilityUnavailable'
   if (response?.status === 409) return 'conflict'

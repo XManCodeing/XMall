@@ -325,9 +325,10 @@ func TestConcurrentConfirmCAS(t *testing.T) {
 // recoveryProbe proves HTTP-equivalent work runs outside transactions by querying the same single connection.
 // It returns only synthetic permissions; no real Telegram request is made in these tests.
 type recoveryProbe struct {
-	db     *gorm.DB
-	calls  int
-	failAt int
+	db         *gorm.DB
+	calls      int
+	failAt     int
+	visibility func(gc.RecoveryProbeInput) string
 }
 
 func (probe *recoveryProbe) ProbeRecovery(ctx context.Context, input gc.RecoveryProbeInput) (groups.Observation, error) {
@@ -340,7 +341,13 @@ func (probe *recoveryProbe) ProbeRecovery(ctx context.Context, input gc.Recovery
 		return groups.Observation{}, errors.New("interrupted probe")
 	}
 	now := time.Now().UTC()
-	return groups.Observation{BotTelegramID: input.TelegramID, Generation: input.Generation, RouteVersion: input.RouteVersion, State: "ready", Source: "recovery", ChatType: "supergroup", IsForum: true, IsMember: true, MemberStatus: "administrator", CanInviteUsers: true, CanRestrictMembers: true, CanManageTopics: true, ObservedAt: &now}, nil
+	observation := groups.Observation{BotTelegramID: input.TelegramID, Generation: input.Generation, RouteVersion: input.RouteVersion, State: "ready", Source: "recovery", ChatType: "supergroup", IsForum: true, IsMember: true, MemberStatus: "administrator", CanInviteUsers: true, CanRestrictMembers: true, CanManageTopics: true, ObservedAt: &now}
+	if probe.visibility != nil {
+		if visibility := probe.visibility(input); visibility != "" {
+			observation.ChatType, observation.ChannelVisibility, observation.IsForum = "channel", visibility, false
+		}
+	}
+	return observation, nil
 }
 
 // moduleProofs implements the explicit contract; local retirement alone is intentionally insufficient.
@@ -407,6 +414,100 @@ func TestMultiTargetInterruptionMatrix(t *testing.T) {
 			target, err := bots.New(db).Get(ctx, 2)
 			if err != nil || target.Enabled || target.RecoveryTaskID != 0 || target.Generation != 0 {
 				t.Fatal("target admitted prematurely", err)
+			}
+		})
+	}
+}
+
+func TestLegacyBotRouteKindIsGroupOnly(t *testing.T) {
+	db, service, _ := fixture(t)
+	ctx := context.Background()
+	snapshot, err := service.Backend.Snapshot(ctx, 1, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range snapshot.BotRoutes {
+		snapshot.BotRoutes[i].TargetKind = ""
+	}
+	legacy, err := service.Store.CreatePreflight(ctx, c.PreflightInput{Kind: d.BotReplace, RequestKey: "legacy", Reason: "synthetic", ActorID: 9, Snapshot: snapshot, TTL: 5 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := service.Preview(ctx, 9, app.Input{SourceBotID: 1, DestinationBotID: 2, RequestKey: "legacy", Reason: "synthetic"})
+	if err != nil || replayed.ID != legacy.ID || replayed.SnapshotJSON != legacy.SnapshotJSON {
+		t.Fatal("legacy preflight replay changed", replayed, err)
+	}
+	confirmation := c.Confirmation{ActorID: 9, PreflightRef: legacy.PreflightRef, ExpectedVersion: legacy.Version}
+	if err := db.Model(&groups.Target{}).Where("id = 10").Update("target_kind", "channel").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.Preview(ctx, 9, app.Input{SourceBotID: 1, DestinationBotID: 2, RequestKey: "legacy", Reason: "synthetic"}); !errors.Is(err, c.ErrConflict) {
+		t.Fatal("channel treated as a legacy group replay", err)
+	}
+	if _, err = service.Confirm(ctx, legacy.ID, confirmation); !errors.Is(err, c.ErrStale) {
+		t.Fatal("legacy inventory accepted channel", err)
+	}
+	if err := db.Model(&groups.Target{}).Where("id = 10").Update("target_kind", "group").Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := service.Confirm(ctx, legacy.ID, confirmation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bots.New(db).RecordGenerationExit(ctx, 1, 3, 1); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Resume(ctx, task.ID, task.Version, 9)
+	if err != nil || result.State != d.Completed || result.SnapshotJSON != legacy.SnapshotJSON {
+		t.Fatal("legacy task failed or snapshot changed", result, err)
+	}
+}
+
+func TestBotRecoveryTargetKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, before, after string
+		state                     d.State
+	}{
+		{"private", "channel", "private", "private", d.Completed},
+		{"channel_to_group", "channel", "", "", d.Switching},
+		{"group_to_channel", "group", "private", "private", d.Switching},
+		{"unknown", "channel", "unknown", "private", d.Switching},
+		{"public_after_switch", "channel", "private", "public", d.Recovering},
+		{"group_after_switch", "channel", "private", "", d.Recovering},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, service, _ := fixture(t)
+			if err := db.Model(&groups.Target{}).Where("id = 10").Update("target_kind", tc.kind).Error; err != nil {
+				t.Fatal(err)
+			}
+			task, ctx := preview(t, service)
+			detail, err := service.Store.Get(ctx, task.ID)
+			if err != nil || detail.Snapshot.BotRoutes[0].TargetKind != tc.kind || detail.Snapshot.BotRoutes[1].TargetKind != "group" {
+				t.Fatal("per-target kind lost in snapshot", err)
+			}
+			task, err = service.Confirm(ctx, task.ID, c.Confirmation{ActorID: 9, PreflightRef: task.PreflightRef, ExpectedVersion: task.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bots.New(db).RecordGenerationExit(ctx, 1, 3, 1); err != nil {
+				t.Fatal(err)
+			}
+			service.Probe = &recoveryProbe{db: db, visibility: func(input gc.RecoveryProbeInput) string {
+				if input.TargetID != 10 {
+					return ""
+				}
+				if input.RouteVersion == 4 {
+					return tc.before
+				}
+				return tc.after
+			}}
+			result, err := service.Resume(ctx, task.ID, task.Version, 9)
+			if result == nil || result.State != tc.state || (tc.state == d.Completed && err != nil) || (tc.state != d.Completed && !errors.Is(err, app.ErrContinuationRequired)) {
+				t.Fatal("wrong continuation decision", result, err)
+			}
+			target, err := groupstore.New(db).Get(ctx, 10)
+			if err != nil || target.TargetKind != tc.kind || (tc.state == d.Switching && target.BotInstanceID != 1) || (tc.state == d.Recovering && target.RecoveryTaskID != task.ID) || (tc.state == d.Completed && target.Observation.ChannelVisibility != "private") {
+				t.Fatal("wrong route or fence", target, err)
 			}
 		})
 	}

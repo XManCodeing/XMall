@@ -379,6 +379,7 @@ func userAccessItem(tx *gorm.DB, accountID uint, binding int64, targetID uint, g
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return item, err
 	}
+	item.TargetKind = c.PublicTargetKind(target.TargetKind)
 	item.Title = target.Name
 	// A logical label is not the replacement chat's title. Only a matching-route
 	// observation can describe the current physical chat; stale observations are ignored.
@@ -799,6 +800,7 @@ func (store *Store) Display(ctx context.Context, productID uint) (display *c.Dis
 		}
 		groups := gs.New(tx)
 		names := make([]string, 0, len(config.Targets))
+		kinds := make([]string, 0, len(config.Targets))
 		for _, binding := range config.Targets {
 			target, targetErr := groups.Get(ctx, binding.TargetID)
 			// 不传播目标 ErrNotFound，调用者只可把配置不存在视为普通商品。
@@ -810,8 +812,9 @@ func (store *Store) Display(ctx context.Context, productID uint) (display *c.Dis
 				name = target.Observation.Title
 			}
 			names = append(names, name)
+			kinds = append(kinds, c.PublicTargetKind(target.TargetKind))
 		}
-		display = &c.DisplayConfig{SalesOpen: config.Enabled, ProductID: config.ProductID, Version: config.Version, Quantity: config.Quantity, Terms: config.Terms, GroupNames: names}
+		display = &c.DisplayConfig{SalesOpen: config.Enabled, ProductID: config.ProductID, Version: config.Version, Quantity: config.Quantity, Terms: config.Terms, GroupNames: names, TargetKinds: kinds}
 		return nil
 	})
 	if err != nil {

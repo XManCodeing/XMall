@@ -55,7 +55,7 @@ func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snap
 			if err != nil {
 				return task, err
 			}
-			if !permissionReady(route.Purpose, input, observation) {
+			if !permissionReady(route, input, observation) {
 				return task, ErrContinuationRequired
 			}
 			if err := service.authorize(ctx, actor, "resume"); err != nil {
@@ -79,6 +79,9 @@ func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snap
 		observation, err := service.Probe.ProbeRecovery(ctx, input)
 		if err != nil {
 			return task, err
+		}
+		if !permissionReady(route, input, observation) {
+			return task, ErrContinuationRequired
 		}
 		if err := service.authorize(ctx, actor, "resume"); err != nil {
 			return task, err
@@ -126,12 +129,12 @@ func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snap
 	return service.Continuation.Finalize(ctx, task.ID, task.Version)
 }
 
-// permissionReady rejects empty, stale or insufficient platform results before route mutation.
-func permissionReady(purpose string, input groups.RecoveryProbeInput, observation gd.Observation) bool {
+// permissionReady rejects empty, stale or insufficient platform results before switching or accepting a receipt.
+func permissionReady(route d.BotRoute, input groups.RecoveryProbeInput, observation gd.Observation) bool {
 	if observation.BotTelegramID != input.TelegramID || observation.Generation != input.Generation || observation.RouteVersion != input.RouteVersion || observation.State != "ready" || observation.ErrorClass != "" || observation.ObservedAt == nil || time.Since(*observation.ObservedAt) < 0 || time.Since(*observation.ObservedAt) > time.Minute {
 		return false
 	}
-	return len(gd.MissingCapabilities(gd.Target{Purpose: purpose, Observation: observation})) == 0
+	return len(gd.MissingCapabilities(gd.Target{Purpose: route.Purpose, TargetKind: route.TargetKind, Observation: observation})) == 0
 }
 
 // probeInput derives destination permission checks solely from the immutable inventory.

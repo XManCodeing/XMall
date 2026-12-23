@@ -383,6 +383,17 @@ func (completion ledgerCompletion) CompleteMembership(ctx context.Context, items
 func ledgerSetup(t *testing.T) (*s.Store, *gorm.DB, c.PaidGrant) {
 	t.Helper()
 	_, db, now := snapshotSetup(t)
+	store, grant := seedLedgerPayment(t, db, now)
+	snapshot := d.OrderItemSnapshot{OrderItemID: 11, ProductID: 1, SKUID: 1, AccountID: 7, BeneficiaryTelegramID: 9007199254740993, IdentityVersion: 4, ConfigVersion: 1, Kind: d.TermMonths, Months: 2, DurationSeconds: 60 * 86400, Quantity: 1, Targets: []d.SnapshotTarget{{TargetID: 1, RouteVersion: 1, BotInstanceID: 9, TelegramChatID: -1001}}, CreatedAt: now}
+	if err := db.Create(&snapshot).Error; err != nil {
+		t.Fatal(err)
+	}
+	return store, db, grant
+}
+
+// seedLedgerPayment seeds successful payment evidence without prescribing the snapshot targets.
+func seedLedgerPayment(t *testing.T, db *gorm.DB, now time.Time) (*s.Store, c.PaidGrant) {
+	t.Helper()
 	if err := db.AutoMigrate(&d.LedgerSource{}, &d.LedgerRevocation{}, &d.LedgerProjection{}, &d.LedgerOutbox{}, &d.IdentityMigration{}, &pd.Payment{}, &wd.Transaction{}); err != nil {
 		t.Fatal(err)
 	}
@@ -396,12 +407,8 @@ func ledgerSetup(t *testing.T) (*s.Store, *gorm.DB, c.PaidGrant) {
 	if err := db.Create(&payment).Error; err != nil {
 		t.Fatal(err)
 	}
-	snapshot := d.OrderItemSnapshot{OrderItemID: 11, ProductID: 1, SKUID: 1, AccountID: 7, BeneficiaryTelegramID: 9007199254740993, IdentityVersion: 4, ConfigVersion: 1, Kind: d.TermMonths, Months: 2, DurationSeconds: 60 * 86400, Quantity: 1, Targets: []d.SnapshotTarget{{TargetID: 1, RouteVersion: 1, BotInstanceID: 9, TelegramChatID: -1001}}, CreatedAt: now}
-	if err := db.Create(&snapshot).Error; err != nil {
-		t.Fatal(err)
-	}
 	store := s.New(db).WithSystemFulfillment(func(tx *gorm.DB) fc.MembershipSystemStore { return ledgerCompletion{tx: tx} })
-	return store, db, c.PaidGrant{OrderID: 9, PaymentID: 1, PaidAt: now}
+	return store, c.PaidGrant{OrderID: 9, PaymentID: 1, PaidAt: now}
 }
 
 // ledgerCount 返回 db 中 model 的行数，查询失败立即终止 t。
@@ -469,6 +476,124 @@ func TestLedgerConvertedPayment(t *testing.T) {
 			projection, err := store.Recalculate(context.Background(), key.EntitlementScope, input.PaidAt)
 			if err != nil || projection.Active {
 				t.Fatalf("revived converted grant: %+v %v", projection, err)
+			}
+		})
+	}
+}
+
+// TestChannelBundleRenewal uses real snapshots, payments and disposition selection. Only B is renewed.
+func TestChannelBundleRenewal(t *testing.T) {
+	for _, scenario := range []string{"expiry", "refund"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			_, db, _ := snapshotSetup(t)
+			paid := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+			store, grant := seedLedgerPayment(t, db, paid)
+			models := append(s.AccessModels(), s.LifecycleModels()...)
+			if err := db.AutoMigrate(append(models, &od.OrderRefundRecord{})...); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&gd.Target{}).Where("id IN ?", []uint{1, 2}).Update("obs_observed_at", paid).Error; err != nil {
+				t.Fatal(err)
+			}
+			var channel gd.Target
+			if err := db.First(&channel, 2).Error; err != nil {
+				t.Fatal(err)
+			}
+			channel.Name, channel.TargetKind = "B", "channel"
+			channel.Observation.ChatType, channel.Observation.ChannelVisibility = "channel", "private"
+			if err := db.Save(&channel).Error; err != nil {
+				t.Fatal(err)
+			}
+			channel.ID, channel.Name, channel.TelegramChatID, channel.OccupancySlot = 3, "C", -1003, "chat:3"
+			if err := db.Create(&channel).Error; err != nil {
+				t.Fatal(err)
+			}
+			config := input()
+			config.TargetIDs = []uint{3, 1, 2}
+			if _, err := store.SaveConfig(ctx, config, paid); err != nil {
+				t.Fatal(err)
+			}
+			display, err := store.Display(ctx, 1)
+			if err != nil || strings.Join(display.TargetKinds, ",") != "group,channel,channel" || strings.Join(display.GroupNames, ",") != "member,B,C" {
+				t.Fatalf("target labels: %+v %v", display, err)
+			}
+			original, err := insert(t, db, snapshotInput(), paid)
+			if err != nil || len(original.Targets) != 3 {
+				t.Fatalf("bundle snapshot: %+v %v", original, err)
+			}
+			if err := store.GrantPaid(ctx, grant); err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range original.Targets {
+				ok, err := store.ObserveAccess(ctx, c.AccessObservation{TargetID: target.TargetID, BotID: 9, ChatID: target.TelegramChatID, RouteVersion: 1, TelegramID: original.BeneficiaryTelegramID, Status: "member", ObservedAt: paid, Source: "chat_member", Sequence: 1})
+				if err != nil || !ok {
+					t.Fatal("observe member", err)
+				}
+			}
+			// Another paid order, using the same product after narrowing its binding to B.
+			renewed := paid.Add(time.Second)
+			config.ExpectedVersion, config.TargetIDs = 1, []uint{2}
+			if _, err := store.SaveConfig(ctx, config, renewed); err != nil {
+				t.Fatal(err)
+			}
+			amount := money.FromDecimal(decimal.NewFromInt(10))
+			for _, row := range []any{
+				&od.Order{ID: 20, OrderNo: "renew-b", UserID: 7, Status: constants.OrderStatusPaid, PaidAt: &renewed, Currency: "CNY", TotalAmount: amount, OnlinePaidAmount: amount},
+				&od.OrderItem{ID: 21, OrderID: 20, ProductID: 1, SKUID: 1, Quantity: 1, TitleJSON: jsonmap.JSON{"en-US": "B"}},
+				&pd.Payment{ID: 2, OrderID: 20, Status: constants.PaymentStatusSuccess, PaidAt: &renewed, Currency: "CNY", Amount: amount},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			line := snapshotInput()
+			line.OrderID, line.OrderItemID, line.ConfigVersion = 20, 21, 2
+			single, err := insert(t, db, line, renewed)
+			if err != nil || len(single.Targets) != 1 || single.Targets[0].TargetID != 2 {
+				t.Fatalf("renewal snapshot: %+v %v", single, err)
+			}
+			if err := store.GrantPaid(ctx, c.PaidGrant{OrderID: 20, PaymentID: 2, PaidAt: renewed}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.GrantPaid(ctx, grant); err != nil || ledgerCount(t, db, &d.LedgerSource{}) != 4 {
+				t.Fatal("original replay changed sources", err)
+			}
+			at, endB := paid.Add(60*24*time.Hour), paid.Add(120*24*time.Hour)
+			if scenario == "refund" {
+				at, endB = time.Now().UTC(), renewed.Add(60*24*time.Hour)
+				if err := db.Model(&od.Order{}).Where("id = ?", 9).Update("refunded_amount", amount).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&od.OrderRefundRecord{ID: 1, OrderID: 9, UserID: 7, Type: constants.OrderRefundTypeManual, Amount: amount, CreatedAt: at}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&d.RefundNotice{RefundID: 1, OrderID: 9, CreatedAt: at}).Error; err != nil {
+					t.Fatal(err)
+				}
+				candidates, err := store.RefundCandidates(ctx, 9)
+				if err != nil || len(candidates) != 1 || len(candidates[0].SourceIDs) != 3 {
+					t.Fatalf("original refund selection: %+v %v", candidates, err)
+				}
+				selection := candidates[0].RefundSelection
+				selection.ActorAdminID = 3
+				if err := store.DisposeRefund(ctx, selection); err != nil {
+					t.Fatal(err)
+				}
+				at = time.Now().UTC()
+			}
+			if n, err := store.ScanLifecycle(ctx, 9, 10, at); err != nil || n != 3 {
+				t.Fatalf("scanned=%d err=%v", n, err)
+			}
+			var tasks []uint
+			if err := db.Model(&d.AccessOperation{}).Where("kind = ?", "lifecycle").Order("target_id").Pluck("target_id", &tasks).Error; err != nil || fmt.Sprint(tasks) != "[1 3]" {
+				t.Fatalf("cleanup targets=%v err=%v", tasks, err)
+			}
+			for _, target := range original.Targets {
+				p, err := store.Recalculate(ctx, d.EntitlementScope{TargetID: target.TargetID, BeneficiaryTelegramID: original.BeneficiaryTelegramID}, at)
+				if err != nil || p.Active != (target.TargetID == 2) || p.Active && (p.ExpiresAt == nil || !p.ExpiresAt.Equal(endB)) {
+					t.Fatalf("target=%d projection=%+v err=%v", target.TargetID, p, err)
+				}
 			}
 		})
 	}

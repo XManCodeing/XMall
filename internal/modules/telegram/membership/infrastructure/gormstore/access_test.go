@@ -51,6 +51,12 @@ type accessHarness struct {
 // accessSetup 构建隔离 t 数据库和历史来源，所有连接固定 MaxOpenConns=1。
 func accessSetup(t *testing.T) (*accessHarness, context.Context) {
 	t.Helper()
+	return accessSetupAt(t, time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
+}
+
+// accessSetupAt keeps the paid source and the service clock aligned for real-time Bot API validation.
+func accessSetupAt(t *testing.T, now time.Time) (*accessHarness, context.Context) {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:access-%s?mode=memory&cache=shared", t.Name())), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +76,7 @@ func accessSetup(t *testing.T) (*accessHarness, context.Context) {
 	if err := db.AutoMigrate(models...); err != nil {
 		t.Fatal(err)
 	}
-	harness := &accessHarness{store: s.New(db), db: db, now: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC), route: c.AccessRoute{TargetID: 1, BotID: 9, ChatID: -1001, RouteVersion: 1, Generation: 3}, identity: c.AccessIdentity{AccountID: 7, TelegramID: 9007199254740993, BotID: 9}, outcome: c.AccessSucceeded, fence: true}
+	harness := &accessHarness{store: s.New(db), db: db, now: now, route: c.AccessRoute{TargetID: 1, BotID: 9, ChatID: -1001, RouteVersion: 1, Generation: 3}, identity: c.AccessIdentity{AccountID: 7, TelegramID: 9007199254740993, BotID: 9}, outcome: c.AccessSucceeded, fence: true}
 	if err := db.Create(&gd.Target{ID: harness.route.TargetID, Purpose: "membership", BotInstanceID: harness.route.BotID, TelegramChatID: harness.route.ChatID, RouteVersion: harness.route.RouteVersion, OccupancySlot: "access:1"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -223,18 +229,16 @@ func TestAccessLifecycleNoContact(t *testing.T) {
 	if err := h.service.ReceiveMembershipJoin(ctx, input); err != nil {
 		t.Fatal(err)
 	}
+	h.memberStatus = "left" // 批准成功不等于已经在场，后置查询仍可返回离开。
 	if _, err := h.service.RunAccess(ctx, 9, 10); err != nil {
 		t.Fatal(err)
 	}
 	if h.approvals != 1 {
 		t.Fatal("approval not idempotent")
 	}
-	var members int64
-	if err := h.db.Model(&d.AccessMember{}).Count(&members).Error; err != nil {
-		t.Fatal(err)
-	}
-	if members != 0 {
-		t.Fatal("approval invented membership")
+	var member d.AccessMember
+	if err := h.db.First(&member).Error; err != nil || member.Status != "left" || member.IsMember || member.ObservationSource != "query" {
+		t.Fatal("approval replaced actual membership observation", err)
 	}
 	input.UpdateID = 2
 	input.TelegramID = 88

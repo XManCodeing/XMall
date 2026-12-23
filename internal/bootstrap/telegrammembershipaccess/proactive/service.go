@@ -371,11 +371,11 @@ func (service *Service) membershipFeedback(ctx context.Context, row *d.Proactive
 		return "", m.ErrUntrustedIdentity
 	}
 	group := groups[0]
-	groupLabel, termLabel, permanent := "会员群", "权益期限", "永久"
+	groupLabel, termLabel, permanent := "会员项目", "权益期限", "永久"
 	if locale == "zh-TW" || locale == "zh-HK" || locale == "zh-Hant" {
-		groupLabel, termLabel = "會員群", "權益期限"
+		groupLabel, termLabel = "會員項目", "權益期限"
 	} else if locale == "en" || locale == "en-US" {
-		groupLabel, termLabel, permanent = "Group", "Membership term", "Permanent"
+		groupLabel, termLabel, permanent = "Membership", "Membership term", "Permanent"
 	}
 	title := group.Title
 	if title == "" {
@@ -402,18 +402,18 @@ func businessKey(id, invite uint, stage string) string {
 // feedbackText renders three-language stage feedback without claiming actual admission or fake delivery.
 func feedbackText(locale, stage string, target uint) (string, string) {
 	texts := map[string][3]string{
-		"preparing":    {"会员 #%d 权益已生效，正在准备入群入口，完成后会通知你。", "會員 #%d 權益已生效，正在準備入群入口，完成後會通知你。", "Membership #%d is active. We are preparing your invitation and will notify you when ready."},
-		"ready":        {"会员 #%d 权益已生效。入群入口已准备好，可按需申请加入。", "會員 #%d 權益已生效。入群入口已準備好，可按需申請加入。", "Membership #%d is active. Your invitation is ready; joining is optional."},
-		"renewed":      {"会员 #%d 权益已更新，你已在群内，无需重新加入。", "會員 #%d 權益已更新，你已在群內，無需重新加入。", "Membership #%d has been updated. You are already a member; no need to rejoin."},
-		"slow":         {"会员 #%d 权益已生效，入群入口仍在准备，完成后会通知你。", "會員 #%d 權益已生效，入群入口仍在準備，完成後會通知你。", "Membership #%d is active. Your invitation is taking longer to prepare; we will notify you when ready."},
-		"failed":       {"会员 #%d 权益已生效，但入群入口准备失败。请通过 /memberships 查看或联系客服。", "會員 #%d 權益已生效，但入群入口準備失敗。請透過 /memberships 查看或聯絡客服。", "Membership #%d is active, but invitation preparation failed. Check /memberships or contact support."},
-		"unknown":      {"会员 #%d 权益已生效，入群入口结果待核实。不会重复创建，请通过 /memberships 查看或联系客服。", "會員 #%d 權益已生效，入群入口結果待核實。不會重複建立，請透過 /memberships 查看或聯絡客服。", "Membership #%d is active. The invitation result needs verification and will not be retried blindly. Check /memberships or contact support."},
+		"preparing":    {"会员 #%d 权益已生效，正在准备邀请，完成后会通知你。", "會員 #%d 權益已生效，正在準備邀請，完成後會通知你。", "Membership #%d is active. We are preparing your invitation and will notify you when ready."},
+		"ready":        {"会员 #%d 权益已生效。邀请已准备好，可按需申请加入。", "會員 #%d 權益已生效。邀請已準備好，可按需申請加入。", "Membership #%d is active. Your invitation is ready; joining is optional."},
+		"renewed":      {"会员 #%d 权益已更新，你已加入，无需重新申请。", "會員 #%d 權益已更新，你已加入，無需重新申請。", "Membership #%d has been updated. You are already a member; no need to rejoin."},
+		"slow":         {"会员 #%d 权益已生效，邀请仍在准备，完成后会通知你。", "會員 #%d 權益已生效，邀請仍在準備，完成後會通知你。", "Membership #%d is active. Your invitation is taking longer to prepare; we will notify you when ready."},
+		"failed":       {"会员 #%d 权益已生效，但邀请准备失败。请通过 /memberships 查看或联系客服。", "會員 #%d 權益已生效，但邀請準備失敗。請透過 /memberships 查看或聯絡客服。", "Membership #%d is active, but invitation preparation failed. Check /memberships or contact support."},
+		"unknown":      {"会员 #%d 权益已生效，邀请结果待核实。不会重复创建，请通过 /memberships 查看或联系客服。", "會員 #%d 權益已生效，邀請結果待核實。不會重複建立，請透過 /memberships 查看或聯絡客服。", "Membership #%d is active. The invitation result needs verification and will not be retried blindly. Check /memberships or contact support."},
 		"send_unknown": {"会员 #%d 权益已生效，邀请消息是否送达待核实。不会重复发送，请通过 /memberships 查看。", "會員 #%d 權益已生效，邀請訊息是否送達待核實。不會重複傳送，請透過 /memberships 查看。", "Membership #%d is active. Invitation delivery is unconfirmed and will not be retried blindly. Check /memberships."},
 		"send_failed":  {"会员 #%d 权益已生效，邀请消息未能送达。请通过 /memberships 查看入口。", "會員 #%d 權益已生效，邀請訊息未能送達。請透過 /memberships 查看入口。", "Membership #%d is active, but invitation delivery failed. Check /memberships for your invitation."},
 	}
-	index, label := 0, "申请入群"
+	index, label := 0, "申请加入"
 	if locale == "zh-TW" || locale == "zh-HK" || locale == "zh-Hant" {
-		index, label = 1, "申請入群"
+		index, label = 1, "申請加入"
 	}
 	if locale == "en" || locale == "en-US" {
 		index, label = 2, "Request to join"

@@ -3,6 +3,7 @@ export type MembershipGroupState = typeof membershipGroupStates[number]
 
 export interface MembershipGroup {
   target_id: string
+  target_kind?: 'group' | 'channel'
   title: string
   beneficiary_telegram_id: string
   permanent: boolean
@@ -48,6 +49,7 @@ export function parseMembershipPage(value: unknown): MembershipGroupPage {
     }
     return {
       target_id: group.target_id, title: group.title, beneficiary_telegram_id: group.beneficiary_telegram_id,
+      target_kind: group.target_kind === 'group' || group.target_kind === 'channel' ? group.target_kind : undefined,
       permanent: group.permanent, expires_at: group.expires_at, state: membershipState(group.state),
       member_status: typeof group.member_status === 'string' ? group.member_status : undefined,
       can_request: group.can_request,

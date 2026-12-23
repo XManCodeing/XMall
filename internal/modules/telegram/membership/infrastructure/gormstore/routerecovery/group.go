@@ -230,8 +230,8 @@ func (session *groupSession) fence(tx *gorm.DB) error {
 	if err := tx.Table("telegram_group_recovery_target_fences").Where("task_id = ? AND target_id = ? AND old_bot_id = ? AND new_bot_id = ? AND old_chat_id = ? AND new_chat_id = ? AND initial_route_version = ? AND released_version = 0 AND replaced_version > 0", input.TaskID, input.TargetID, input.BotID, input.BotID, input.OldChatID, input.NewChatID, input.OldRouteVersion).Take(&receipt).Error; err != nil {
 		return err
 	}
-	query := tx.Table("telegram_group_targets").Where("id = ? AND version = ? AND obs_generation = ? AND obs_route_version = ? AND obs_sequence = observation_seq AND obs_state = ? AND obs_error_class = ? AND obs_is_member = ? AND obs_can_invite_users = ? AND obs_can_restrict_members = ? AND obs_observed_at > ? AND obs_observed_at <= ?", input.TargetID, receipt.ReplacedVersion, input.Generation, input.NewRouteVersion, "ready", "", true, true, true, time.Now().UTC().Add(-time.Minute), time.Now().UTC())
-	if err := matchedLock(query, "version"); err != nil {
+	query := tx.Table("telegram_group_targets").Where("id = ? AND version = ?", input.TargetID, receipt.ReplacedVersion)
+	if err := lockRecoveryPermissions(query, input.Generation, input.NewRouteVersion); err != nil {
 		return err
 	}
 	if err := session.drained(tx); err != nil {
@@ -239,6 +239,14 @@ func (session *groupSession) fence(tx *gorm.DB) error {
 	}
 	// A group replacement must never borrow a Bot-replacement runtime fence.
 	return matchedLock(tx.Table("telegram_bot_instances").Where("id = ? AND recovery_task_id = 0", input.BotID), "generation")
+}
+
+// lockRecoveryPermissions requires a fresh observation of the registered kind on both recovery paths.
+func lockRecoveryPermissions(query *gorm.DB, generation, routeVersion uint64) error {
+	now := time.Now().UTC()
+	query = query.Where("obs_generation = ? AND obs_route_version = ? AND obs_sequence = observation_seq AND obs_state = ? AND obs_error_class = ? AND obs_is_member = ? AND obs_can_invite_users = ? AND obs_can_restrict_members = ? AND obs_observed_at > ? AND obs_observed_at <= ?", generation, routeVersion, "ready", "", true, true, true, now.Add(-time.Minute), now).
+		Where("((target_kind IN ? AND obs_chat_type = ?) OR (target_kind = ? AND obs_chat_type = ? AND obs_channel_visibility = ?))", []string{"", "group"}, "supergroup", "channel", "channel", "private")
+	return matchedLock(query, "version")
 }
 
 // drained refuses pre-freeze ordinary leases or late unclassified HTTP. Recovery
@@ -810,7 +818,7 @@ func (worker *GroupRecovery) Available(ctx context.Context, input Request, ident
 // ReceiveUpdate verifies the exact decrypted processing inbox payload and live runtime
 // lease before accepting a recovery join/member event; user JSON cannot supply provenance.
 func (worker *GroupRecovery) ReceiveUpdate(ctx context.Context, input Request, update runtime.Update) error {
-	if input.ActorID != 0 || update.ID <= 0 || update.ChatID != input.NewChatID || update.ChatType != "supergroup" {
+	if input.ActorID != 0 || update.ID <= 0 || update.ChatID != input.NewChatID || (update.ChatType != "supergroup" && update.ChatType != "channel") || (update.Type != "chat_join_request" && update.Type != "chat_member") {
 		return c.ErrInvalid
 	}
 	if err := runtime.CheckExecutionFence(ctx, input.BotID, input.Generation); err != nil {
@@ -823,8 +831,18 @@ func (worker *GroupRecovery) ReceiveUpdate(ctx context.Context, input Request, u
 	if err := session.check(ctx); err != nil {
 		return err
 	}
-	var inbox struct{ PayloadCipher string }
-	err = worker.Store.db.WithContext(ctx).Table("telegram_bot_inbox").Where("bot_id = ? AND update_id = ? AND status = ? AND claim <> ? AND claimed_until > ?", input.BotID, update.ID, "processing", "", time.Now().UTC()).Take(&inbox).Error
+	// session.check ties the observed chat type to the registered target kind. Bind
+	// the original inbox event to that same destination and Bot generation here.
+	var inbox struct {
+		PayloadCipher string
+		TelegramID    int64
+	}
+	err = worker.Store.db.WithContext(ctx).Table("telegram_bot_inbox AS i").
+		Select("i.payload_cipher, b.telegram_id").
+		Joins("JOIN telegram_bot_instances AS b ON b.id = i.bot_id AND b.generation = ?", input.Generation).
+		Joins("JOIN telegram_group_targets AS g ON g.bot_instance_id = i.bot_id AND g.id = ? AND g.recovery_task_id = ?", input.TargetID, input.TaskID).
+		Where("g.purpose = ? AND g.telegram_chat_id = ? AND g.route_version = ? AND g.obs_chat_type = ?", "membership", update.ChatID, input.NewRouteVersion, update.ChatType).
+		Where("i.bot_id = ? AND i.update_id = ? AND i.status = ? AND i.claim <> ? AND i.claimed_until > ?", input.BotID, update.ID, "processing", "", time.Now().UTC()).Take(&inbox).Error
 	if err != nil {
 		return c.ErrUntrustedIdentity
 	}
@@ -837,21 +855,17 @@ func (worker *GroupRecovery) ReceiveUpdate(ctx context.Context, input Request, u
 		return c.ErrUntrustedIdentity
 	}
 	if update.Type == "chat_join_request" {
-		event := update.JoinRequest
-		if event == nil || event.User.ID <= 0 || event.User.IsBot || event.Date <= 0 {
+		join, ok := c.MembershipJoinFromUpdate(input.BotID, inbox.TelegramID, update)
+		if !ok {
 			return c.ErrInvalid
 		}
-		link := ""
-		if event.InviteLink != nil && event.InviteLink.CreatesJoinRequest && !event.InviteLink.IsRevoked {
-			link = event.InviteLink.InviteLink
-		}
-		return worker.ReceiveJoin(ctx, input, c.AccessJoinRequest{BotID: input.BotID, UpdateID: update.ID, ChatID: update.ChatID, TelegramID: event.User.ID, InviteLink: link, ReceivedAt: time.Unix(event.Date, 0).UTC()})
+		return worker.ReceiveJoin(ctx, input, join)
 	}
-	if update.Type != "chat_member" || update.Member == nil {
+	if update.Member == nil {
 		return c.ErrInvalid
 	}
 	event := update.Member
-	if event.Subject.ID <= 0 || event.Subject.IsBot || event.New.User.ID != event.Subject.ID || event.Date <= 0 {
+	if event.Subject.ID <= 0 || event.Subject.IsBot || event.New.User.ID != event.Subject.ID || event.New.User.IsBot || event.Date <= 0 {
 		return c.ErrInvalid
 	}
 	// Recovery query is authoritative for cleanup. Inbox events still preserve external

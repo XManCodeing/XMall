@@ -29,6 +29,11 @@ func (store *Store) Eligibility(ctx context.Context, identity c.AccessIdentity, 
 
 // accessEligibility 仅使用 tx，account=0 供内部可信成员观测查来源；对外服务总是要求账号。
 func accessEligibility(tx *gorm.DB, identity c.AccessIdentity, target uint, at time.Time) (c.AccessEligibility, error) {
+	return accessEligibilityWithLoss(tx, identity, target, at, nil)
+}
+
+// 失效时 Effective.ExpiresAt 已为空；生命周期复用本次全来源计算，不另读过期投影。
+func accessEligibilityWithLoss(tx *gorm.DB, identity c.AccessIdentity, target uint, at time.Time, lostAt *time.Time) (c.AccessEligibility, error) {
 	out := c.AccessEligibility{}
 	if identity.TelegramID <= 0 || target == 0 || at.IsZero() {
 		return out, c.ErrInvalid
@@ -77,6 +82,16 @@ func accessEligibility(tx *gorm.DB, identity c.AccessIdentity, target uint, at t
 	if err != nil {
 		return out, err
 	}
+	if lostAt != nil && !calculation.Effective.Active {
+		if calculation.LimitedExpiresAt != nil {
+			*lostAt = *calculation.LimitedExpiresAt
+		}
+		for _, row := range revoked {
+			if row.RevokedAt.After(*lostAt) {
+				*lostAt = row.RevokedAt
+			}
+		}
+	}
 	var projection d.LedgerProjection
 	if err := tx.First(&projection, "beneficiary_telegram_id = ? AND target_id = ?", rootIdentity, target).Error; err != nil {
 		return out, err
@@ -84,6 +99,9 @@ func accessEligibility(tx *gorm.DB, identity c.AccessIdentity, target uint, at t
 	out.Active, out.Kind, out.ExpiresAt, out.Version = calculation.Effective.Active, calculation.Effective.Kind, calculation.Effective.ExpiresAt, projection.Version
 	if mapping != nil && mapping.OldTelegramID == identity.TelegramID && mapping.State != "awaiting_member" {
 		out.Active = false
+		if lostAt != nil && mapping.AdmittedAt != nil && mapping.AdmittedAt.After(*lostAt) {
+			*lostAt = *mapping.AdmittedAt
+		}
 	}
 	if identity.Route != nil && identity.AccountID != 0 {
 		if identity.Route.TargetID != target {
@@ -530,7 +548,9 @@ func (store *Store) FinishAccess(ctx context.Context, operation *d.AccessOperati
 		if updated.RowsAffected != 1 {
 			return c.ErrConflict
 		}
-		if err := accessRelatedState(tx, *operation, state, at); err != nil {
+		related := *operation
+		related.ErrorClass, related.NextAttemptAt = accessErrorClass(outcome.ErrorClass), at.Add(delay)
+		if err := accessRelatedState(tx, related, state, at); err != nil {
 			return err
 		}
 		if operation.Kind == "revoke" && operation.CleanupCycleID != 0 {
@@ -611,7 +631,7 @@ func (store *Store) saveAccessEvidence(ctx context.Context, operation *d.AccessO
 // accessErrorClass 限制 err 分类，防止原始平台响应泄漏秘密。
 func accessErrorClass(value string) string {
 	switch value {
-	case "lease_lost", "unavailable", "capability", "identity", "expired", "route_changed", "entitlement_changed", "rate_limit", "permission", "authentication", "network", "invalid_response", "crypto", "not_found":
+	case "lease_lost", "unavailable", "capability", "identity", "expired", "route_changed", "entitlement_changed", "rate_limit", "rate_limited", "permission", "authentication", "network", "invalid_response", "crypto", "not_found":
 		return value
 	default:
 		return "unavailable"
@@ -804,6 +824,9 @@ func enqueueAccessReconciliation(tx *gorm.DB, parent d.AccessOperation, at time.
 	row.ErrorClass, row.ReviewReason, row.MemberStatus = "", "", ""
 	row.MemberIsMember, row.ObservedAt = false, nil
 	row.NextAttemptAt, row.CreatedAt, row.UpdatedAt = at, at, at
+	if parent.ErrorClass == "rate_limited" && parent.NextAttemptAt.After(at) {
+		row.NextAttemptAt = parent.NextAttemptAt
+	}
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error
 }
 

@@ -91,7 +91,7 @@ func (service *AccessService) prepareAccess(ctx context.Context, operation *d.Ac
 		}
 		operation.EntitlementVersion = eligible.Version
 		*snapshot = eligible
-		if err := service.checkAccessMember(ctx, operation, route); err != nil {
+		if err := service.checkAccessMember(ctx, operation, route, false); err != nil {
 			return route, err
 		}
 	}
@@ -137,6 +137,10 @@ func (service *AccessService) executeAccess(ctx context.Context, operation *d.Ac
 	}
 	if err != nil {
 		outcome := c.AccessAPIResult{Outcome: c.AccessRetryable, ErrorClass: "unavailable", RetryAfter: time.Minute}
+		var limit memberRateLimit
+		if errors.As(err, &limit) {
+			outcome.ErrorClass, outcome.RetryAfter = "rate_limited", limit.retryAfter
+		}
 		if errors.Is(err, c.ErrUntrustedIdentity) || errors.Is(err, c.ErrConflict) {
 			outcome.Outcome, outcome.ErrorClass = c.AccessFailed, "identity"
 		}
@@ -150,6 +154,11 @@ func (service *AccessService) executeAccess(ctx context.Context, operation *d.Ac
 		// 明确的异常创建响应否定平台期限；后置校验失败不能抹掉这项证据。
 		if operation.Kind != "create" || outcome.ErrorClass != "invalid_response" {
 			outcome = c.AccessAPIResult{Outcome: c.AccessUnknown, ErrorClass: "entitlement_changed"}
+			var limit memberRateLimit
+			if errors.As(err, &limit) {
+				// 已经发出写请求，只推迟后续只读核对，不重放批准。
+				outcome.ErrorClass, outcome.RetryAfter = "rate_limited", limit.retryAfter
+			}
 		}
 	}
 	// 不输出 API 响应或邀请秘密；失租完成返回冲突，恢复扫描将其保留 unknown。
@@ -269,7 +278,7 @@ func (service *AccessService) verifyAccessAfter(ctx context.Context, operation *
 	if operation.Kind != "create" && operation.Kind != "approve" {
 		return nil
 	}
-	if err := service.checkAccessMember(ctx, operation, route); err != nil {
+	if err := service.checkAccessMember(ctx, operation, route, operation.Kind == "approve"); err != nil {
 		return err
 	}
 	return service.verifyAccessSnapshot(ctx, operation, route, snapshot)
@@ -299,9 +308,14 @@ func (service *AccessService) verifyAccessSnapshot(ctx context.Context, operatio
 	return nil
 }
 
+// memberRateLimit 仅传递平台返回的安全等待时间，不携带错误正文。
+type memberRateLimit struct{ retryAfter time.Duration }
+
+func (memberRateLimit) Error() string { return "rate_limited" }
+
 // checkAccessMember 在事务外定点只读查询当前群；失败保守关闭，不批准或自动解除封禁。
-// route 必须受当前执行 fence 保护；left 与 kicked 明确区分。
-func (service *AccessService) checkAccessMember(ctx context.Context, operation *d.AccessOperation, route c.AccessRoute) error {
+// 仅在批准后或发现封禁时写入此次查询事实，不从批准回执推断是否在场。
+func (service *AccessService) checkAccessMember(ctx context.Context, operation *d.AccessOperation, route c.AccessRoute, afterApproval bool) error {
 	if err := checkAccessFence(ctx, route); err != nil {
 		return err
 	}
@@ -309,6 +323,9 @@ func (service *AccessService) checkAccessMember(ctx context.Context, operation *
 	defer cancel()
 	observedAt := service.accessNow()
 	member := service.Platform.GetMembershipMember(queryCtx, c.AccessJoinAction{Route: route, TelegramID: operation.TelegramID})
+	if member.Outcome == c.AccessRetryable && member.ErrorClass == "rate_limited" {
+		return memberRateLimit{retryAfter: member.RetryAfter}
+	}
 	if member.Outcome != c.AccessSucceeded {
 		return c.ErrCapability
 	}
@@ -323,15 +340,18 @@ func (service *AccessService) checkAccessMember(ctx context.Context, operation *
 		return err
 	}
 	switch member.Status {
-	case "kicked":
-		_, err := service.Store.ObserveAccess(ctx, c.AccessObservation{TargetID: operation.TargetID, BotID: route.BotID, ChatID: route.ChatID, RouteVersion: route.RouteVersion, TelegramID: operation.TelegramID, Status: "kicked", ObservedAt: observedAt, Source: "query"})
-		if err != nil {
-			return err
-		}
-		return c.ErrUntrustedIdentity
-	case "member", "administrator", "creator", "restricted", "left":
-		return checkAccessFence(ctx, route)
+	case "member", "administrator", "creator", "restricted", "left", "kicked":
 	default:
 		return c.ErrCapability
 	}
+	if afterApproval || member.Status == "kicked" {
+		_, err := service.Store.ObserveAccess(ctx, c.AccessObservation{TargetID: operation.TargetID, BotID: route.BotID, ChatID: route.ChatID, RouteVersion: route.RouteVersion, TelegramID: operation.TelegramID, Status: member.Status, IsMember: member.IsMember, ObservedAt: observedAt, Source: "query"})
+		if err != nil {
+			return err
+		}
+	}
+	if member.Status == "kicked" {
+		return c.ErrUntrustedIdentity
+	}
+	return checkAccessFence(ctx, route)
 }

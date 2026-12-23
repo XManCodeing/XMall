@@ -308,7 +308,7 @@ func (v *view) replacementFacts(group c.MembershipGroup) {
 			v.say(fmt.Sprintf(text(v.actor.Locale, "membership_old_chat"), chat))
 		}
 	}
-	v.say(text(v.actor.Locale, "membership_replaced") + " · " + short(group.Title, 80))
+	v.say(text(v.actor.Locale, "membership_replaced") + " · " + v.membershipTitle(group))
 }
 
 // membershipApplyButton emits only a normal callback when no URL is present.
@@ -317,7 +317,7 @@ func (v *view) membershipApplyButton(group c.MembershipGroup, location action) {
 		return
 	}
 	location.Kind = "membership_apply"
-	v.button(text(v.actor.Locale, "membership_apply")+" · "+short(group.Title, 80), location)
+	v.button(v.membershipApplyLabel(group), location)
 }
 
 // applyScopedMembership rechecks signed action scope before the explicit Request.
@@ -417,7 +417,11 @@ func (v *view) existingMembership(ctx context.Context, location action) error {
 	if err != nil {
 		return err
 	}
-	v.replacementFacts(*group)
+	if group.Replaced {
+		v.replacementFacts(*group)
+	} else {
+		v.say(v.membershipTitle(*group))
+	}
 	invitation, err := reader.GetExisting(ctx, v.actor, location.ID)
 	if err != nil {
 		return err
@@ -450,12 +454,12 @@ func (v *view) renderMembershipInvitation(group c.MembershipGroup, invitation c.
 			return nil
 		}
 	}
-	return v.renderInvitation(invitation, target)
+	return v.renderInvitation(invitation, target, group)
 }
 
 // renderInvitation attaches exactly one scoped invitation to the current panel.
 // A missing expiry is accepted only with an explicit permanent-link marker.
-func (v *view) renderInvitation(invitation c.MembershipInvitation, target uint) error {
+func (v *view) renderInvitation(invitation c.MembershipInvitation, target uint, group c.MembershipGroup) error {
 	status := membershipState(invitation.State)
 	key := "membership_" + status
 	if status == "expired" || status == "revoked" {
@@ -476,7 +480,7 @@ func (v *view) renderInvitation(invitation c.MembershipInvitation, target uint) 
 	if permanent {
 		v.say(text(v.actor.Locale, "membership_permanent"))
 	}
-	v.urlButton(text(v.actor.Locale, "membership_open"), invitation.InviteURL)
+	v.urlButton(v.membershipApplyLabel(group), invitation.InviteURL)
 	return nil
 }
 
@@ -570,7 +574,7 @@ func (v *view) orderMemberships(ctx context.Context, order *c.Order) error {
 		seen[target] = true
 		v.replacementFacts(group)
 		location := action{Kind: "membership", ID: target, Owner: v.actor.UserID, Value: strconv.FormatUint(uint64(order.ID), 10)}
-		v.button(short(group.Title, 80), location)
+		v.button(v.membershipTitle(group), location)
 		if len(groups) > 1 {
 			v.membershipApplyButton(group, location)
 		}

@@ -4,6 +4,7 @@ export interface MembershipPurchase {
   quantity: 1
   sales_open: boolean
   group_names: string[]
+  target_kinds?: Array<'group' | 'channel'>
   terms: Array<{ sku_id: number; sku_code: string; kind: 'months' | 'permanent'; months: number }>
 }
 

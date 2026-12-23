@@ -201,7 +201,8 @@ func enqueueLifecycle(tx *gorm.DB, member d.AccessMember, at time.Time, operatio
 		return nil
 	}
 	var count int64
-	eligible, err := accessEligibility(tx, c.AccessIdentity{TelegramID: member.TelegramID}, member.TargetID, at)
+	var lostAt time.Time
+	eligible, err := accessEligibilityWithLoss(tx, c.AccessIdentity{TelegramID: member.TelegramID}, member.TargetID, at, &lostAt)
 	if err != nil {
 		return err
 	}
@@ -211,9 +212,6 @@ func enqueueLifecycle(tx *gorm.DB, member d.AccessMember, at time.Time, operatio
 	cycleID, err := enqueueInviteCleanup(tx, member.TargetID, member.TelegramID, at)
 	if err != nil {
 		return err
-	}
-	if member.Status == "left" || member.Status == "restricted" && !member.IsMember {
-		return enqueueCleanupOnlyLifecycle(tx, member, eligible, cycleID, at, operationIDs...)
 	}
 	query := unfinishedLifecycleQuery(tx, member)
 	if err := query.Count(&count).Error; err != nil {
@@ -230,6 +228,34 @@ func enqueueLifecycle(tx *gorm.DB, member d.AccessMember, at time.Time, operatio
 			return err
 		}
 		return captureLifecycleID(tx, operation, operationIDs...)
+	}
+	// 旧 left 不能排除漏收重新加入；只有覆盖失效且没有晚到批准的观测才免查。
+	if (member.ObservationSource == "query" || member.ObservationSource == "chat_member") && !lostAt.IsZero() && !member.ObservedAt.Before(lostAt) {
+		var done d.AccessOperation
+		if err := tx.Where("kind = ? AND target_id = ? AND bot_id = ? AND chat_id = ? AND route_version = ? AND telegram_id = ?", "lifecycle", member.TargetID, member.BotID, member.ChatID, member.RouteVersion, member.TelegramID).
+			Where("state = ? AND cleanup_cycle_id = ? AND entitlement_version = ?", c.AccessSucceeded, cycleID, eligible.Version).Order("id DESC").Limit(1).Find(&done).Error; err != nil {
+			return err
+		}
+		departed := member.Status == "left" || member.Status == "restricted" && !member.IsMember
+		// 同一刻度的 check 和 verify 不能互相覆盖观测水位；最终查询结论仍在该任务上。
+		if member.ObservationSource == "query" && done.ObservedAt != nil && done.ObservedAt.Equal(member.ObservedAt) && (done.MemberStatus == "left" || done.MemberStatus == "restricted" && !done.MemberIsMember) {
+			departed = true
+		}
+		if departed {
+			// 迟到回执即使失租也独立落库；失租 unknown 则可能没有回执。
+			approvals := tx.Model(&d.AccessOperation{}).Where("kind = ? AND target_id = ? AND bot_id = ? AND chat_id = ? AND route_version = ? AND telegram_id = ?", "approve", member.TargetID, member.BotID, member.ChatID, member.RouteVersion, member.TelegramID)
+			outcomes := []string{c.AccessSucceeded, c.AccessUnknown}
+			late := tx.Model(&d.AccessResult{}).Where("operation_id = telegram_membership_access_operations.id AND received_at > ? AND outcome IN ?", member.ObservedAt, outcomes)
+			if err := approvals.Where("(state IN ? AND updated_at > ?) OR EXISTS (?)", outcomes, member.ObservedAt, late).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				if done.ID != 0 {
+					return captureLifecycleID(tx, done, operationIDs...)
+				}
+				return enqueueCleanupOnlyLifecycle(tx, member, eligible, cycleID, at, operationIDs...)
+			}
+		}
 	}
 	operation := d.AccessOperation{CleanupCycleID: cycleID, BusinessKey: fmt.Sprintf("life:%d:%d:%d:%d:%d", member.TargetID, member.ChatID, member.TelegramID, eligible.Version, member.ObservedAt.UnixNano()), Kind: "lifecycle", TelegramID: member.TelegramID, TargetID: member.TargetID, BotID: member.BotID, ChatID: member.ChatID, RouteVersion: member.RouteVersion, EntitlementVersion: eligible.Version, State: "pending", Version: 1, LifecyclePhase: "check", NextAttemptAt: at, CreatedAt: at, UpdatedAt: at}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&operation).Error; err != nil {

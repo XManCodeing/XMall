@@ -113,19 +113,19 @@ test('membership purchase renders all three translations without internal metada
 
 test('purchase component renders public groups as escaped text in all locales', async () => {
   const product = { membership: { config_version: 1, quantity: 1, sales_open: false,
-    group_names: ['群二', '<img src=x onerror=alert(1)>'],
+    group_names: ['群二', '<img src=x onerror=alert(1)>'], target_kinds: ['group', 'channel'],
     terms: [{ sku_id: 1, sku_code: 'DEFAULT', kind: 'months', months: 5 }] } }
   for (const locale of ['zh-CN', 'zh-TW', 'en-US']) {
     const html = await renderOrder('components/product/MembershipPurchaseInfo.vue', null, locale, { product, skuId: 1 })
-    assert.match(html, /群二/)
-    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
+    assert.match(html, /(?:群组：|群組：|Group: )群二/)
+    assert.match(html, /(?:频道：|頻道：|Channel: )&lt;img src=x onerror=alert\(1\)&gt;/)
     assert.match(html, /150/)
     assert.doesNotMatch(html, /<img|membershipPurchase\.|telegram_chat_id|bot_instance_id/)
   }
   const listed = await renderOrder('components/product/MembershipPurchaseInfo.vue', null, 'zh-CN', {
-    product: { ...product, membership: { ...product.membership, sales_open: true } }, skuId: 1,
+    product: { ...product, membership: { ...product.membership, target_kinds: ['channel'], sales_open: true } }, skuId: 1,
   })
-  assert.doesNotMatch(listed, /role="status"/)
+  assert.doesNotMatch(listed, /role="status"|频道：|群组：/)
   assert.match(listed, /群二/)
   const ordinary = await renderOrder('components/product/MembershipPurchaseInfo.vue', null, 'zh-CN', { product: { purchase_type: 'member' } })
   assert.doesNotMatch(ordinary, /包含群组|绑定 Telegram/)

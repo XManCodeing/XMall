@@ -53,6 +53,33 @@ func create(t *testing.T, svc *a.Service) *c.Detail {
 	}
 	return v
 }
+func TestChannelVisibilityRecheck(t *testing.T) {
+	svc, _, _, p := setup(t)
+	ctx := context.Background()
+	p.result.Observation.ChatType, p.result.Observation.ChannelVisibility = "channel", "private"
+	v, err := svc.Save(ctx, 0, c.Input{Purpose: "membership", BotInstanceID: 1, TelegramChatID: "-1001234567890", Enabled: true})
+	if err != nil || !v.Enabled || v.TargetKind != "channel" || v.Observation.ChannelVisibility != "private" {
+		t.Fatal(v, err)
+	}
+	now := time.Now().UTC()
+	svc.Now = func() time.Time { return now }
+	for _, visibility := range []string{"private", "public", "unknown", "private"} {
+		now = now.Add(3 * time.Minute)
+		p.result.Observation.ChannelVisibility = visibility
+		p.result.ErrorClass = ""
+		if visibility == "unknown" {
+			p.result.ErrorClass, p.result.Observation.ChannelVisibility = "network", ""
+		}
+		checked, err := svc.Check(ctx, v.ID, v.RouteVersion, 0, "periodic")
+		if err != nil || !checked.Enabled || checked.TargetKind != "channel" || checked.Observation.ChannelVisibility != visibility {
+			t.Fatal(checked, err)
+		}
+		if _, err := svc.MembershipRoute(ctx, v.ID); (err == nil) != (visibility == "private") {
+			t.Fatalf("route for %q: %v", visibility, err)
+		}
+	}
+}
+
 func TestChecksSingleConnectionAndCapabilities(t *testing.T) {
 	svc, _, db, p := setup(t)
 	v := create(t, svc)

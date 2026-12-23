@@ -12,13 +12,16 @@ type User struct {
 }
 
 type Chat struct {
-	IsForum   bool   `json:"is_forum,omitempty"`
-	ID        int64  `json:"id"`
-	Type      string `json:"type"`
-	Title     string `json:"title,omitempty"`
-	Username  string `json:"username,omitempty"`
-	FirstName string `json:"first_name,omitempty"`
-	LastName  string `json:"last_name,omitempty"`
+	ActiveUsernames  []string `json:"active_usernames,omitempty"`
+	IsDirectMessages bool     `json:"is_direct_messages,omitempty"`
+	GuardBot         *User    `json:"guard_bot,omitempty"`
+	IsForum          bool     `json:"is_forum,omitempty"`
+	ID               int64    `json:"id"`
+	Type             string   `json:"type"`
+	Title            string   `json:"title,omitempty"`
+	Username         string   `json:"username,omitempty"`
+	FirstName        string   `json:"first_name,omitempty"`
+	LastName         string   `json:"last_name,omitempty"`
 }
 
 type Message struct {

@@ -51,7 +51,8 @@ func TestResolveChatID(t *testing.T) {
 		{"explicit", "-1001245302142", nil, -1001245302142, nil},
 		{"min_int64", "-9223372036854775808", nil, -9223372036854775808, nil},
 		{"ambiguous", "1234", map[int64]c.ProbeResult{-1234: group, -1000000001234: supergroup}, 0, c.ErrChatAmbiguous},
-		{"channel", "1234", map[int64]c.ProbeResult{-1000000001234: {Observation: d.Observation{ChatType: "channel"}}}, 0, c.ErrChatUnresolved},
+		{"channel", "1234", map[int64]c.ProbeResult{-1000000001234: {Observation: d.Observation{ChatType: "channel", ChannelVisibility: "private"}}}, -1000000001234, nil},
+		{"ambiguous_public", "1234", map[int64]c.ProbeResult{-1234: group, -1000000001234: {Observation: d.Observation{ChatType: "channel", ChannelVisibility: "public"}}}, 0, c.ErrChatAmbiguous},
 		{"private", "1234", map[int64]c.ProbeResult{-1234: {Observation: d.Observation{ChatType: "private"}}}, 0, c.ErrChatUnresolved},
 		{"wrong_type", "1234", map[int64]c.ProbeResult{-1234: supergroup}, 0, c.ErrChatUnresolved},
 		{"not_found", "1234", nil, 0, c.ErrChatUnresolved},
@@ -61,7 +62,7 @@ func TestResolveChatID(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			probe := &chatIDProbe{results: test.results}
-			got, _, err := New(nil, probe).resolveChatID(context.Background(), 1, test.input)
+			got, _, err := New(nil, probe).resolveChatID(context.Background(), 1, test.input, "membership")
 			if got != test.want || !errors.Is(err, test.err) {
 				t.Fatalf("got %d, %v; want %d, %v", got, err, test.want, test.err)
 			}
@@ -72,7 +73,7 @@ func TestResolveChatID(t *testing.T) {
 	}
 	for _, input := range []string{"", "0", "-0", "+123", "01", "-01", "1.2", "1e3", "@group", "https://t.me/c/1234", "9223372036854775808", "-9223372036854775809"} {
 		probe := &chatIDProbe{}
-		if _, _, err := New(nil, probe).resolveChatID(context.Background(), 1, input); !errors.Is(err, c.ErrInvalid) || len(probe.calls) != 0 {
+		if _, _, err := New(nil, probe).resolveChatID(context.Background(), 1, input, "membership"); !errors.Is(err, c.ErrInvalid) || len(probe.calls) != 0 {
 			t.Fatalf("invalid input %q reached Telegram or was accepted: %v", input, err)
 		}
 	}
@@ -228,6 +229,44 @@ func TestEditKeepsOperatorName(t *testing.T) {
 		}
 		if len(probe.calls) != wantCalls {
 			t.Fatalf("edit probe behavior changed: %v", probe.calls)
+		}
+	}
+}
+
+func TestPrivateChannelRegistration(t *testing.T) {
+	ctx := context.Background()
+	const chat = -1000000001234
+	for _, id := range []string{"-1000000001234", "1234"} {
+		store := &checkedChatIDStore{}
+		obs := d.Observation{ChatType: "channel", Title: "VIP", ChannelVisibility: "private", IsMember: true, MemberStatus: "administrator", CanInviteUsers: true, CanRestrictMembers: true}
+		probe := &chatIDProbe{results: map[int64]c.ProbeResult{chat: {Observation: obs}}}
+		service := New(store, probe)
+		input := c.Input{Purpose: "support", TelegramChatID: id, BotInstanceID: 1, Enabled: true}
+		if _, err := service.Save(ctx, 0, input); !errors.Is(err, c.ErrChatUnresolved) {
+			t.Fatal("channel accepted for support", err)
+		}
+		input.Purpose = "membership"
+		view, err := service.PreviewEnable(ctx, 0, input)
+		if err != nil || !view.Enabled || view.TargetKind != "channel" || view.TelegramChatID != chat {
+			t.Fatal(view, err)
+		}
+		for _, visibility := range []string{"public", "unknown"} {
+			obs.ChannelVisibility = visibility
+			probe.results[chat] = c.ProbeResult{Observation: obs}
+			if _, err := service.Save(ctx, 0, input); !errors.Is(err, c.ErrChatUnresolved) || store.writes != 0 {
+				t.Fatal("preview bypassed save check", visibility, err)
+			}
+		}
+		obs.ChannelVisibility, obs.CanRestrictMembers = "private", false
+		probe.results[chat] = c.ProbeResult{Observation: obs}
+		saved, err := service.Save(ctx, 0, input)
+		if err != nil || saved.Enabled || !saved.EnableRejected || saved.TargetKind != "channel" {
+			t.Fatal("missing restrict permission", saved, err)
+		}
+		input.Name, input.Enabled, input.TelegramChatID, input.ExpectedRouteVersion = "VIP", false, "-123", saved.RouteVersion
+		probe.results[-123] = c.ProbeResult{Observation: d.Observation{ChatType: "supergroup"}}
+		if _, err := service.Save(ctx, saved.ID, input); !errors.Is(err, c.ErrConflict) || store.writes != 1 {
+			t.Fatal("disabled edit changed kind", err)
 		}
 	}
 }

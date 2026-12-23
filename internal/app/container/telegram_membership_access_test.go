@@ -715,7 +715,7 @@ func (fixture *membershipAccessFixture) createInvite(t *testing.T) string {
 
 // joinUpdate builds a trusted native update for applicant/link; return value deliberately has a different user_chat_id.
 func (fixture *membershipAccessFixture) joinUpdate(applicant int64, link string) runtime.Update {
-	return runtime.Update{ID: 101, Type: "chat_join_request", ChatID: -1001, ChatType: "supergroup", UserID: 999, JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: applicant}, UserChatID: 888, Date: fixture.now.Unix(), InviteLink: &runtime.InviteLink{InviteLink: link, CreatesJoinRequest: true}}}
+	return runtime.Update{ID: 101, Type: "chat_join_request", ChatID: -1001, ChatType: "supergroup", UserID: 999, JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: applicant}, UserChatID: 888, Date: fixture.now.Unix(), InviteLink: &runtime.InviteLink{InviteLink: link, Creator: runtime.UserReference{ID: 100, IsBot: true}, CreatesJoinRequest: true}}}
 }
 
 // memberUpdate builds an independent chat_member event for subject; no invitation or approval is required.
@@ -732,6 +732,7 @@ func TestMembershipAccessActualAssembly(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			fixture := newMembershipAccessFixture(t, contacts)
+			fixture.service.Now = func() time.Time { return fixture.now }
 			page, err := fixture.website.List(fixture.ctx, 7, 0, 20)
 			if err != nil || len(page.Items) != 1 || !page.Items[0].CanRequest || page.Items[0].BeneficiaryTelegramID != "9007199254740993" {
 				t.Fatalf("website list=%+v err=%v", page, err)
@@ -761,7 +762,10 @@ func TestMembershipAccessActualAssembly(t *testing.T) {
 				t.Fatal("trusted applicant approval", err)
 			}
 			countMembershipRows(t, fixture.db, &memberdomain.AccessJoin{}, 1)
-			countMembershipRows(t, fixture.db, &memberdomain.AccessMember{}, 0)
+			var observed memberdomain.AccessMember
+			if err := fixture.db.First(&observed).Error; err != nil || observed.ObservationSource != "query" || observed.Status != "left" || observed.IsMember {
+				t.Fatalf("approval must preserve the postflight query: %+v err=%v", observed, err)
+			}
 			if _, err := fixture.bridge.Handle(fixture.ctx, 1, fixture.memberUpdate(membershipAssemblyTelegramID)); err != nil {
 				t.Fatal(err)
 			}
@@ -779,6 +783,83 @@ func TestMembershipAccessActualAssembly(t *testing.T) {
 				t.Fatal("contact table was unexpectedly created")
 			}
 			countMembershipRows(t, fixture.db, &userdomain.User{}, 1)
+		})
+	}
+}
+
+// TestMembershipChannelAccess 用同一个真实入口验证本人、转发、退订重入及已排队的审批失权。
+func TestMembershipChannelAccess(t *testing.T) {
+	for _, scenario := range []string{"rejoin", "forwarded", "public", "lost_invite", "lost_restrict"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newMembershipAccessFixture(t, true)
+			f.service.Now = func() time.Time { return f.now }
+			setTarget := func(fields map[string]any) {
+				t.Helper()
+				if err := f.db.Model(&groupsdomain.Target{}).Where("id = ?", 2).Updates(fields).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			setTarget(map[string]any{"target_kind": "channel", "obs_chat_type": "channel", "obs_channel_visibility": "private"})
+			link := f.createInvite(t)
+			update := f.joinUpdate(membershipAssemblyTelegramID, link)
+			update.ChatType = "channel"
+			if scenario == "forwarded" {
+				update.JoinRequest.User.ID++
+			}
+			if _, err := f.bridge.Handle(f.ctx, 1, update); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "public":
+				setTarget(map[string]any{"obs_channel_visibility": "public"})
+			case "lost_invite":
+				setTarget(map[string]any{"obs_can_invite_users": false})
+			case "lost_restrict":
+				setTarget(map[string]any{"obs_can_restrict_members": false})
+			}
+			if err := f.bridge.Reconcile(f.ctx, 1); err != nil {
+				t.Fatal(err)
+			}
+			page, err := f.website.List(f.ctx, 7, 0, 20)
+			if err != nil || len(page.Items) != 1 || page.Items[0].TargetKind != "channel" || !page.Items[0].Permanent {
+				t.Fatalf("paid channel missing: %+v %v", page, err)
+			}
+			if scenario != "rejoin" {
+				if f.platform.approves != 0 || scenario == "forwarded" && f.platform.declines != 1 {
+					t.Fatalf("approves=%d declines=%d", f.platform.approves, f.platform.declines)
+				}
+				if scenario != "forwarded" {
+					entry, err := f.website.Request(f.ctx, 7, 2)
+					if page.Items[0].CanRequest || page.Items[0].State != "unavailable" || err == nil || entry.InviteURL != "" {
+						t.Fatal("unavailable channel still admits applicants")
+					}
+				}
+				countMembershipRows(t, f.db, &memberdomain.LedgerRevocation{}, 0)
+				return
+			}
+			if f.platform.approves != 1 {
+				t.Fatal("beneficiary not approved")
+			}
+			event := f.memberUpdate(membershipAssemblyTelegramID)
+			event.ChatType = "channel"
+			for _, status := range []string{"member", "left"} {
+				event.Member.New.Status, event.Member.New.IsMember = status, status == "member"
+				if _, err := f.bridge.Handle(f.ctx, 1, event); err != nil {
+					t.Fatal(err)
+				}
+				page, err = f.website.List(f.ctx, 7, 0, 20)
+				if err != nil || len(page.Items) != 1 || page.Items[0].MemberStatus != status || page.Items[0].CanRequest != (status == "left") {
+					t.Fatalf("%s: %+v %v", status, page, err)
+				}
+				event.ID++
+			}
+			update.ID = event.ID
+			if _, err := f.bridge.Handle(f.ctx, 1, update); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.bridge.Reconcile(f.ctx, 1); err != nil || f.platform.approves != 2 {
+				t.Fatalf("rejoin approvals=%d err=%v", f.platform.approves, err)
+			}
 		})
 	}
 }

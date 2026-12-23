@@ -5,9 +5,10 @@ import "time"
 // Target owns the non-null physical chat slot independently of purpose and Bot.
 // Historical routes never compete for that slot and are never deleted.
 type Target struct {
-	ID      uint   `gorm:"primaryKey" json:"id"`
-	Name    string `gorm:"size:120;not null" json:"name"`
-	Purpose string `gorm:"size:20;not null" json:"purpose"`
+	ID         uint   `gorm:"primaryKey" json:"id"`
+	Name       string `gorm:"size:120;not null" json:"name"`
+	Purpose    string `gorm:"size:20;not null" json:"purpose"`
+	TargetKind string `gorm:"size:16;not null;default:group" json:"target_kind"`
 	// RecoveryTaskID preserves Enabled intent while exclusively fencing recovery.
 	RecoveryTaskID uint        `gorm:"not null;default:0;index" json:"recovery_task_id"`
 	Enabled        bool        `json:"enabled"`
@@ -31,6 +32,7 @@ type Observation struct {
 	BotTelegramID      int64      `json:"bot_telegram_id,string"`
 	Generation         uint64     `json:"generation"`
 	ChatType           string     `gorm:"size:24" json:"chat_type"`
+	ChannelVisibility  string     `gorm:"size:12;not null;default:unknown" json:"channel_visibility"`
 	Title              string     `gorm:"size:255" json:"title"`
 	IsMember           bool       `json:"is_member"`
 	IsForum            bool       `json:"is_forum"`

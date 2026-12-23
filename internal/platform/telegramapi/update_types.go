@@ -124,6 +124,7 @@ type ChatMemberUpdated struct {
 	ViaChatFolderInviteLink bool            `json:"via_chat_folder_invite_link,omitempty"`
 }
 type ChatJoinRequest struct {
+	QueryID    string          `json:"query_id,omitempty"`
 	Chat       Chat            `json:"chat"`
 	From       User            `json:"from"`
 	UserChatID int64           `json:"user_chat_id"`

@@ -62,6 +62,7 @@ type Membership struct {
 	Quantity      int              `json:"quantity"`
 	SalesOpen     bool             `json:"sales_open"`
 	GroupNames    []string         `json:"group_names"`
+	TargetKinds   []string         `json:"target_kinds,omitempty"`
 	Terms         []MembershipTerm `json:"terms"`
 }
 

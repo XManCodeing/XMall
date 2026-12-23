@@ -796,6 +796,7 @@ func (a *shopAdapter) membershipProduct(ctx context.Context, view *c.Product) er
 	}
 	view.Membership, view.Available = true, view.Available && config.SalesOpen
 	view.GroupNames = append([]string(nil), config.GroupNames...)
+	view.TargetKinds = config.PublicTargetKinds()
 	view.Min, view.Max = 1, 1
 	terms := make(map[uint]*c.MembershipTerm, len(config.Terms))
 	for _, term := range config.Terms {
@@ -875,7 +876,7 @@ func (r businessRenderer) Render(ctx context.Context, event events.Event) (runti
 		}
 		message.Text = fmt.Sprintf(selectText("付款成功，感谢支持！\n订单 %s\n正在为你发货，进度可在「我的订单」查看。", "付款成功，感謝支持！\n訂單 %s\n正在為你出貨，進度可在「我的訂單」查看。", "Payment received, thank you!\nOrder %s\nWe are preparing your delivery. Check My orders for progress."), order.OrderNo)
 		if membershipCount > 0 {
-			message.Text = fmt.Sprintf(selectText("付款成功。\n订单 %s\n会员权益正在确认，入群入口准备好后会单独通知；已在群内无需重新加入。", "付款成功。\n訂單 %s\n會員權益正在確認，入群入口準備好後會另行通知；已在群內無需重新加入。", "Payment received.\nOrder %s\nMembership is being confirmed. Your invitation will arrive separately; existing members do not need to rejoin."), order.OrderNo)
+			message.Text = fmt.Sprintf(selectText("付款成功。\n订单 %s\n会员权益正在确认，邀请准备好后会单独通知；已加入的会员无需重新申请。", "付款成功。\n訂單 %s\n會員權益正在確認，邀請準備好後會另行通知；已加入的會員無需重新申請。", "Payment received.\nOrder %s\nMembership is being confirmed. Your invitation will arrive separately; existing members do not need to rejoin."), order.OrderNo)
 			if ordinaryCount > 0 {
 				message.Text += selectText("\n其他商品将按订单进度发货。", "\n其他商品將按訂單進度出貨。", "\nOther items will be fulfilled according to order progress.")
 			}

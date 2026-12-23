@@ -34,7 +34,8 @@ export function useMembershipGroupChoices(draft: Ref<MembershipDraft>, open: Ref
   /** Display operational failures before generic freshness labels. @param group API row. @returns Localized state. */
   function status(group: TelegramGroup) {
     if (group.recovery_task_id) return t('telegramMembership.recovering')
-    if (group.observation.error_class === 'anonymous_admin') return t('telegramBot.groups.values.anonymous_admin')
+    const reason = group.observation.error_class || group.missing_capabilities?.[0]
+    if (reason === 'anonymous_admin' || reason === 'target_kind_mismatch' || reason?.startsWith('channel_')) return t(`telegramBot.groups.values.${reason}`)
     if (!group.enabled) return t('telegramMembership.disabled')
     if (available(group)) return t('telegramMembership.available')
     return group.observation.state === 'ready' && group.missing_capabilities?.length

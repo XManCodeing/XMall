@@ -45,7 +45,7 @@ func (website *Website) List(ctx context.Context, account, cursor uint, limit in
 				row.CanRequest = website.recoveryAvailable(ctx, account, row)
 			}
 		}
-		page.Items = append(page.Items, membershiphttp.GroupItem{TargetID: strconv.FormatUint(uint64(row.TargetID), 10), Title: row.Title, BeneficiaryTelegramID: strconv.FormatInt(row.BeneficiaryTelegramID, 10), Permanent: row.Permanent, ExpiresAt: row.ExpiresAt, State: row.State, MemberStatus: row.MemberStatus, CanRequest: row.CanRequest})
+		page.Items = append(page.Items, membershiphttp.GroupItem{TargetID: strconv.FormatUint(uint64(row.TargetID), 10), TargetKind: membership.PublicTargetKind(row.TargetKind), Title: row.Title, BeneficiaryTelegramID: strconv.FormatInt(row.BeneficiaryTelegramID, 10), Permanent: row.Permanent, ExpiresAt: row.ExpiresAt, State: row.State, MemberStatus: row.MemberStatus, CanRequest: row.CanRequest})
 	}
 	if len(rows) == limit {
 		page.NextCursor = strconv.FormatUint(uint64(rows[len(rows)-1].TargetID), 10)
@@ -183,7 +183,7 @@ func (bot *Bot) List(ctx context.Context, actor shop.Actor, cursor uint, limit i
 			if group.RecoveryTaskID != 0 {
 				row.CanRequest = false
 			}
-			result.Items = append(result.Items, shop.MembershipGroup{TargetID: row.TargetID, Title: row.Title, BeneficiaryTelegramID: row.BeneficiaryTelegramID, Permanent: row.Permanent, ExpiresAt: row.ExpiresAt, State: row.State, MemberStatus: row.MemberStatus, CanRequest: row.CanRequest})
+			result.Items = append(result.Items, shop.MembershipGroup{TargetID: row.TargetID, TargetKind: row.TargetKind, Title: row.Title, BeneficiaryTelegramID: row.BeneficiaryTelegramID, Permanent: row.Permanent, ExpiresAt: row.ExpiresAt, State: row.State, MemberStatus: row.MemberStatus, CanRequest: row.CanRequest})
 			if len(result.Items) == limit {
 				result.NextCursor = row.TargetID
 				return result, nil
@@ -389,7 +389,7 @@ func (bot *Bot) orderTarget(ctx context.Context, actor shop.Actor, history membe
 		return nil, nil
 	}
 	row := rows[0]
-	result := &shop.MembershipGroup{TargetID: strconv.FormatUint(uint64(target), 10), Title: row.Title,
+	result := &shop.MembershipGroup{TargetID: strconv.FormatUint(uint64(target), 10), TargetKind: membership.PublicTargetKind(row.TargetKind), Title: row.Title,
 		BeneficiaryTelegramID: strconv.FormatInt(row.BeneficiaryTelegramID, 10), Permanent: row.Permanent,
 		ExpiresAt: row.ExpiresAt, State: row.State, MemberStatus: row.MemberStatus,
 		CanRequest: row.CanRequest && group.RecoveryTaskID == 0}

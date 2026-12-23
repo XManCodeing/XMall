@@ -20,6 +20,9 @@ func (s *Store) ObserveRecovery(ctx context.Context, in c.RecoveryObservation) e
 			return c.ErrConflict
 		}
 		obs := in.Observation
+		if obs.ChannelVisibility == "" {
+			obs.ChannelVisibility = "unknown"
+		}
 		now := time.Now().UTC()
 		if obs.BotTelegramID != in.TelegramID || obs.Generation != in.Generation || obs.RouteVersion != in.RouteVersion || obs.State != "ready" || obs.ErrorClass != "" || obs.ObservedAt == nil || obs.ObservedAt.After(now) || now.Sub(*obs.ObservedAt) > time.Minute {
 			return c.ErrCapability
@@ -31,7 +34,7 @@ func (s *Store) ObserveRecovery(ctx context.Context, in c.RecoveryObservation) e
 		target.ObservationSeq++
 		target.Observation.Sequence = target.ObservationSeq
 		result := tx.Model(&d.Target{}).Where("id = ? AND version = ? AND route_version = ? AND recovery_task_id = ?", target.ID, in.ExpectedTargetVersion, in.RouteVersion, in.TaskID).
-			Select("observation_seq", "obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at").Updates(&target)
+			Select("observation_seq", "obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_channel_visibility", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at").Updates(&target)
 		if result.Error != nil {
 			return result.Error
 		}

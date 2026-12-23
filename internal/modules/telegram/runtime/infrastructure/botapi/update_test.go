@@ -90,6 +90,10 @@ func TestMemberAndJoinMapping(t *testing.T) {
 	if u.JoinRequest.UserChatID != 900719925474099 || u.ChatID != -100 || u.UserID != 30 || u.Private || u.JoinRequest.InviteLink.Creator.ID != 40 {
 		t.Fatalf("join %+v", u)
 	}
+	u = decodeUpdate(t, `{"update_id":10,"chat_join_request":{"query_id":"special","chat":{"id":-101,"type":"channel"},"from":{"id":30},"user_chat_id":999,"date":123,"invite_link":{"invite_link":"test-link","creator":{"id":40,"is_bot":true},"creates_join_request":true}}}`)
+	if u.Type != "chat_join_request" || u.ChatType != "channel" || u.ChatID != -101 || u.JoinRequest == nil || u.JoinRequest.QueryID != "special" || u.JoinRequest.User.ID != 30 || u.JoinRequest.InviteLink == nil || u.JoinRequest.InviteLink.Creator.ID != 40 {
+		t.Fatal("special channel join lost its discriminator or identity across inbox persistence")
+	}
 }
 func TestUpdateKindsAndUnknownPreservation(t *testing.T) {
 	for _, kind := range []string{"message", "edited_message", "channel_post", "edited_channel_post"} {

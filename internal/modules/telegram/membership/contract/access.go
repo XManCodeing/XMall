@@ -2,10 +2,12 @@ package contract
 
 import (
 	"context"
+	"regexp"
 	"time"
 
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/membership/domain"
+	runtime "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 )
 
 // JoinAbuse is a secret-free projection of confirmed refusal and its original owner.
@@ -161,6 +163,29 @@ type AccessJoinRequest struct {
 	ReceivedAt time.Time
 	// Authorization 是批准决策的同事务账号/绑定与权益快照；拒绝及水位不使用。
 	Authorization *AccessEligibility
+}
+
+// Only whole, unmodified tokens issued by the existing private-invite flow are eligible.
+// In particular, neither form of Telegram's masked suffix ("..." or "…") can match.
+var membershipJoinLink = regexp.MustCompile(`^https://t\.me/(\+|joinchat/)[a-zA-Z0-9_-]{8,128}$`)
+
+// MembershipJoinFromUpdate keeps the latest application watermark even for special
+// requests and untrusted links. An empty link cannot identify an issued invitation.
+func MembershipJoinFromUpdate(bot uint, botTelegramID int64, update runtime.Update) (AccessJoinRequest, bool) {
+	event := update.JoinRequest
+	if update.Type != "chat_join_request" || event == nil || event.User.ID <= 0 || event.User.IsBot || event.Date <= 0 {
+		return AccessJoinRequest{}, false
+	}
+	join := AccessJoinRequest{
+		BotID: bot, UpdateID: update.ID, ChatID: update.ChatID, TelegramID: event.User.ID,
+		ReceivedAt: time.Unix(event.Date, 0).UTC(),
+	}
+	link := event.InviteLink
+	if event.QueryID == "" && link != nil && botTelegramID > 0 && link.Creator.ID == botTelegramID &&
+		link.CreatesJoinRequest && !link.IsPrimary && !link.IsRevoked && link.MemberLimit == 0 && membershipJoinLink.MatchString(link.InviteLink) {
+		join.InviteLink = link.InviteLink
+	}
+	return join, true
 }
 
 // AccessObservation 来自可信 chat_member 或定点查询；同时间使用 Sequence 排序。

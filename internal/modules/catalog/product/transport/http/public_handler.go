@@ -128,6 +128,7 @@ func (h *PublicHandler) publicMembership(ctx context.Context, product *productdo
 		Quantity:      1,
 		SalesOpen:     config.SalesOpen && product.IsActive,
 		GroupNames:    append([]string(nil), config.GroupNames...),
+		TargetKinds:   config.PublicTargetKinds(),
 		Terms:         make([]productpresenter.MembershipTerm, 0, len(config.Terms)),
 	}
 	codes := make(map[uint]string, len(product.SKUs))

@@ -126,7 +126,20 @@ func TestReadOnlyProbeAndGenerationFence(t *testing.T) {
 			return
 		}
 		if req.URL.Path == "/bot123:synthetic/getChat" {
-			json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"id": -1001, "type": "supergroup", "is_forum": true}})
+			chat := telegramapi.Chat{ID: -1001, Type: "supergroup", IsForum: true}
+			switch mode {
+			case "private_channel":
+				chat.Type = "channel"
+			case "public_channel":
+				chat.Type, chat.Username = "channel", "public"
+			case "alias":
+				chat.Type, chat.ActiveUsernames = "channel", []string{"", "alias"}
+			case "direct":
+				chat.IsDirectMessages = true
+			case "guard":
+				chat.Type, chat.GuardBot = "channel", &telegramapi.User{ID: 42}
+			}
+			json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": chat})
 			return
 		}
 		if req.URL.Path != "/bot123:synthetic/getChatMember" {
@@ -166,6 +179,16 @@ func TestReadOnlyProbeAndGenerationFence(t *testing.T) {
 		}
 		if mode == "anonymous" && (result.Observation.MemberStatus != "administrator" || result.Observation.BotTelegramID != 123) {
 			t.Fatal("anonymous self evidence lost", result)
+		}
+	}
+	for _, test := range []struct{ mode, visibility, class string }{
+		{"private_channel", "private", ""}, {"public_channel", "public", ""}, {"alias", "public", ""},
+		{"direct", "unknown", "channel_direct_messages"}, {"guard", "private", "channel_guard_unsupported"},
+	} {
+		mode = test.mode
+		result = adapter.Check(context.Background(), i.ID, -1001)
+		if result.ErrorClass != test.class || result.Observation.ChannelVisibility != test.visibility {
+			t.Fatalf("%s: %+v", mode, result)
 		}
 	}
 	mode = "rate"

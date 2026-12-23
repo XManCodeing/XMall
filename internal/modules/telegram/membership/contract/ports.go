@@ -148,15 +148,37 @@ type ShareResolver interface {
 
 // DisplayConfig 是网站与 Bot 共用的只读白名单，不包含目标 ID、路由或邀请信息。
 type DisplayConfig struct {
-	SalesOpen  bool
-	ProductID  uint
-	Version    uint64
-	Quantity   int
-	Terms      []d.SKUTerm
-	GroupNames []string
+	SalesOpen   bool
+	ProductID   uint
+	Version     uint64
+	Quantity    int
+	Terms       []d.SKUTerm
+	GroupNames  []string
+	TargetKinds []string // 与 GroupNames 同序；缺少任一类型时不展示类型列表。
 }
 
-// DisplayReader 按商品读取当前配置和管理员登记群名；仅无配置返回 ErrNotFound。
+// PublicTargetKind 只公开当前目标类型，未知或历史缺失时不推测。
+func PublicTargetKind(kind string) string {
+	if kind == "group" || kind == "channel" {
+		return kind
+	}
+	return ""
+}
+
+// PublicTargetKinds 返回与名称一一对应的独立副本，避免部分数据错标目标。
+func (config *DisplayConfig) PublicTargetKinds() []string {
+	if len(config.TargetKinds) != len(config.GroupNames) {
+		return nil
+	}
+	for _, kind := range config.TargetKinds {
+		if PublicTargetKind(kind) == "" {
+			return nil
+		}
+	}
+	return append([]string(nil), config.TargetKinds...)
+}
+
+// DisplayReader 按商品读取当前配置和目标名称、类型；仅无配置返回 ErrNotFound。
 // 目标缺失、用途错误或读取失败必须返回其他错误，禁止降级为普通商品。
 type DisplayReader interface {
 	Display(context.Context, uint) (*DisplayConfig, error)

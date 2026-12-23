@@ -61,6 +61,27 @@ func TestOrderRouteProjectionWithoutInvite(t *testing.T) {
 	}
 }
 
+// TestCurrentMembershipTargetKind covers website, Bot list and current access on an old order.
+func TestCurrentMembershipTargetKind(t *testing.T) {
+	bot, actor, db := orderProjectionFixture(t)
+	ctx := context.Background()
+	for kind, want := range map[string]string{"group": "group", "channel": "channel", "unknown": ""} {
+		orderMust(t, db.Model(&groups.Target{}).Where("id = 2").Update("target_kind", kind).Error)
+		page, err := bot.Website.List(ctx, actor.UserID, 0, 20)
+		orderMust(t, err)
+		if len(page.Items) != 1 || page.Items[0].TargetKind != want {
+			t.Fatalf("website target kind: %+v", page.Items)
+		}
+		list, err := bot.List(ctx, actor, 0, 20)
+		orderMust(t, err)
+		order, err := bot.Targets(ctx, actor, 4, actor.UserID)
+		orderMust(t, err)
+		if len(list.Items) != 1 || list.Items[0].TargetKind != want || len(order) != 1 || order[0].TargetKind != want || !order[0].Replaced {
+			t.Fatalf("Bot target kind: list=%+v order=%+v", list.Items, order)
+		}
+	}
+}
+
 // TestOrderProjectionRejectsWrongScope checks ownership, identity and current Bot/purpose
 // boundaries; an active recovery cannot grant a request button through the Bot projection.
 func TestOrderProjectionRejectsWrongScope(t *testing.T) {

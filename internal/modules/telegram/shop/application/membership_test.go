@@ -59,7 +59,7 @@ func replacedOrderPanel(t *testing.T) (*Service, *memoryStore, *routingIdentity,
 // TestReplacedOrderExplicitRequest verifies history, scoped callback and same-panel URL.
 func TestReplacedOrderExplicitRequest(t *testing.T) {
 	service, store, _, access, messages := replacedOrderPanel(t)
-	if !strings.Contains(messages[0].Text, "-10010") || !strings.Contains(messages[0].Text, "-10020") || !strings.Contains(messages[0].Text, "旧群已更换") || strings.Contains(messages[0].Text, "封") || access.requests != 0 {
+	if !strings.Contains(messages[0].Text, "-10010") || !strings.Contains(messages[0].Text, "-10020") || !strings.Contains(messages[0].Text, "会员入口已更换") || strings.Contains(messages[0].Text, "群") || strings.Contains(messages[0].Text, "封") || access.requests != 0 {
 		t.Fatal("invalid history projection")
 	}
 	for _, action := range savedState(t, service, store).Actions {
@@ -481,6 +481,39 @@ func membershipAccessSetup() (*Service, *memoryStore, *routingIdentity, *members
 	}
 	service.SetMembershipAccess(stub)
 	return service, store, identity, stub
+}
+
+// TestMembershipTargetLabels distinguishes mixed targets without changing callback scope.
+func TestMembershipTargetLabels(t *testing.T) {
+	for _, tc := range []struct{ locale, group, channel, apply, summary string }{
+		{"zh-CN", "群组", "私有频道", "申请加入频道", "包含 1 个群组、1 个频道"},
+		{"zh-TW", "群組", "私人頻道", "申請加入頻道", "包含 1 個群組、1 個頻道"},
+		{"en-US", "Group", "Private channel", "Request to join channel", "Groups: 1 · Channels: 1"},
+	} {
+		t.Run(tc.locale, func(t *testing.T) {
+			service, _, _, access := membershipAccessSetup()
+			access.page.Items[0].TargetKind = "channel"
+			access.page.Items[0].Title = "News"
+			access.page.Items = append(access.page.Items, c.MembershipGroup{TargetID: "3", Title: "Chat", TargetKind: "group", BeneficiaryTelegramID: "11", Permanent: true, State: "available", CanRequest: true})
+			input := update(1, "/memberships")
+			input.Locale = tc.locale
+			messages := run(t, service, input)
+			if !strings.Contains(messages[0].Text, tc.channel+" · News") || !strings.Contains(messages[0].Text, tc.group+" · Chat") || access.requests != 0 {
+				t.Fatal("mixed membership titles or read-only access changed")
+			}
+			label := tc.apply + " · News"
+			messages = click(t, service, 2, messages, label)
+			if access.requests != 1 || !hasMembershipURL(messages, access.result.InviteURL) || messages[0].Buttons[0][0].Text != label {
+				t.Fatal("invitation button lost its target")
+			}
+			product := c.Product{ID: 2, Title: "VIP", Membership: true, Available: true, Min: 1, Max: 1, GroupNames: []string{"News", "Chat"}, TargetKinds: []string{"channel", "group"}, SKUs: []c.SKU{{ID: 10, Available: true, MembershipTerm: &c.MembershipTerm{Kind: "permanent"}}}}
+			service.d.Catalog = displayCatalog{product: product}
+			messages = click(t, service, 3, messages, text(tc.locale, "membership_renew"))
+			if !strings.Contains(messages[0].Text, tc.summary) || !strings.Contains(messages[0].Text, tc.channel+" · News\n\n"+tc.group+" · Chat") {
+				t.Fatalf("mixed product targets: %q", messages[0].Text)
+			}
+		})
+	}
 }
 
 // TestMembershipAccessHandler verifies locales, escaped facts, explicit requests and read-only refresh.

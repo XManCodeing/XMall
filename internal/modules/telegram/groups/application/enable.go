@@ -23,13 +23,13 @@ func (s *Service) prepareTarget(ctx context.Context, id uint, in c.Input) (*d.Ta
 	if _, err := s.Probe.Instance(ctx, in.BotInstanceID); err != nil {
 		return nil, 0, nil, err
 	}
-	chat, resolved, err := s.resolveChatID(ctx, in.BotInstanceID, in.TelegramChatID)
+	chat, resolved, err := s.resolveChatID(ctx, in.BotInstanceID, in.TelegramChatID, in.Purpose)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	target := &d.Target{ID: id, Name: strings.TrimSpace(in.Name), Purpose: in.Purpose, BotInstanceID: in.BotInstanceID, TelegramChatID: chat, Enabled: in.Enabled, RouteVersion: 1, Observation: d.Observation{State: "unknown"}}
 	if id == 0 {
-		result, err := s.creationProbe(ctx, in.BotInstanceID, chat, resolved)
+		result, err := s.creationProbe(ctx, target, resolved)
 		if err != nil {
 			return nil, 0, nil, err
 		}
@@ -44,9 +44,14 @@ func (s *Service) prepareTarget(ctx context.Context, id uint, in c.Input) (*d.Ta
 	if old.RecoveryTaskID != 0 || old.Version != in.ExpectedVersion || old.RouteVersion != in.ExpectedRouteVersion || (old.Enabled && changed) {
 		return nil, 0, nil, c.ErrConflict
 	}
-	target.RouteVersion = old.RouteVersion
+	target.RouteVersion, target.TargetKind = old.RouteVersion, old.TargetKind
+	if target.TargetKind == "" {
+		target.TargetKind = "group"
+	}
 	if changed {
 		target.RouteVersion++
+		checked, err := s.creationProbe(ctx, target, resolved)
+		return target, old.ObservationSeq, checked, err
 	}
 	return target, old.ObservationSeq, nil, nil
 }
@@ -64,6 +69,9 @@ func (s *Service) probeEnable(ctx context.Context, target *d.Target, checked *c.
 	result := *checked
 	now := s.Now()
 	observation := result.Observation
+	if observation.ChannelVisibility == "" {
+		observation.ChannelVisibility = "unknown"
+	}
 	observation.RouteVersion = target.RouteVersion
 	observation.ErrorClass = result.ErrorClass
 	observation.RetryAfterSeconds = result.RetryAfter

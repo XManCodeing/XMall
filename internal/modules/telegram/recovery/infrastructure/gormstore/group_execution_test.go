@@ -21,6 +21,7 @@ type executionProbe struct {
 	generation uint64
 	checks     int
 	denied     bool
+	visibility string
 }
 
 // Instance returns the synthetic runtime identity for bot; no secrets or live Bot is used.
@@ -38,9 +39,13 @@ func (probe *executionProbe) Check(ctx context.Context, bot uint, chat int64) gc
 	if probe.denied {
 		return gc.ProbeResult{ErrorClass: "permission_denied"}
 	}
-	return gc.ProbeResult{Observation: gd.Observation{Generation: probe.generation, BotTelegramID: 44,
+	observation := gd.Observation{Generation: probe.generation, BotTelegramID: 44,
 		ChatType: "supergroup", Title: "Synthetic group", IsForum: true, IsMember: true, MemberStatus: "administrator",
-		CanManageTopics: true, CanInviteUsers: true, CanRestrictMembers: true}}
+		CanManageTopics: true, CanInviteUsers: true, CanRestrictMembers: true}
+	if probe.visibility != "" {
+		observation.ChatType, observation.ChannelVisibility, observation.IsForum = "channel", probe.visibility, false
+	}
+	return gc.ProbeResult{Observation: observation}
 }
 
 // executionAuthority records permission checks and can model a revoked administrator grant.
@@ -96,6 +101,11 @@ type executionFixture struct {
 // setupExecution creates a pending same-Bot task for purpose using only synthetic resources.
 func setupExecution(t *testing.T, purpose string) *executionFixture {
 	t.Helper()
+	return setupExecutionTarget(t, purpose, "group")
+}
+
+func setupExecutionTarget(t *testing.T, purpose, kind string) *executionFixture {
+	t.Helper()
 	h := setup(t)
 	if err := h.db.AutoMigrate(&gd.Target{}, &gd.Route{}, &gd.Operation{}, &gd.ModuleConfig{}, &gd.RecoveryFence{}); err != nil {
 		t.Fatal(err)
@@ -106,6 +116,12 @@ func setupExecution(t *testing.T, purpose string) *executionFixture {
 	target, err := fixture.groups.Save(h.ctx, 0, gc.Input{Name: "synthetic", Purpose: purpose, BotInstanceID: 1, TelegramChatID: "-100"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if kind == "channel" {
+		fixture.probe.visibility = "private"
+		if err := h.db.Model(&gd.Target{}).Where("id = ?", target.ID).Update("target_kind", kind).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	service := &a.Service{Store: h.store, Groups: fixture.groups}
 	fixture.task, err = service.PreviewGroup(h.ctx, 7, a.GroupPreflightInput{ReplacementInput: gc.ReplacementInput{TargetID: target.ID, ExpectedVersion: target.Version, ExpectedRouteVersion: target.RouteVersion, NewBotInstanceID: 1, NewTelegramChatID: "-200"}, RequestKey: "execute", Reason: "synthetic replacement"})
@@ -149,6 +165,31 @@ func TestGroupExecutionCompletesRealPhases(t *testing.T) {
 	checks := fixture.probe.checks
 	if _, err = fixture.executor.ExecuteGroup(fixture.ctx, task.ID, 7); err != nil || fixture.module.calls != 1 || fixture.probe.checks != checks {
 		t.Fatal("completed task repeated effects", err)
+	}
+}
+
+func TestChannelReplacementRequiresPrivateChannel(t *testing.T) {
+	for _, visibility := range []string{"", "public", "unknown", "private"} {
+		t.Run("destination_"+visibility, func(t *testing.T) {
+			fixture := setupExecutionTarget(t, "membership", "channel")
+			fixture.probe.visibility = visibility
+			if visibility != "private" {
+				_, err := fixture.executor.ConfirmGroup(fixture.ctx, fixture.task.ID, c.Confirmation{PreflightRef: fixture.task.PreflightRef, ExpectedVersion: fixture.task.Version, ActorID: 7})
+				if !errors.Is(err, gc.ErrCapability) {
+					t.Fatal("non-private or wrong-kind destination accepted", err)
+				}
+				return
+			}
+			confirmExecution(t, fixture)
+			task, err := fixture.executor.ExecuteGroup(fixture.ctx, fixture.task.ID, 7)
+			if err != nil || task.State != d.Completed {
+				t.Fatal(task, err)
+			}
+			target, err := fixture.routes.Get(fixture.ctx, 1)
+			if err != nil || target.TargetKind != "channel" || target.Observation.ChannelVisibility != "private" || target.TelegramChatID != -200 || target.RouteVersion != 2 || target.RecoveryTaskID != 0 {
+				t.Fatal("channel destination not verified", target, err)
+			}
+		})
 	}
 }
 

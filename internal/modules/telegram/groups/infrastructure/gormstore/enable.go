@@ -56,7 +56,7 @@ func (s *Store) SaveChecked(ctx context.Context, target *d.Target, version, rout
 		if observation.RetryAfterSeconds > 0 {
 			saved.NextCheckAt = now.Add(time.Duration(observation.RetryAfterSeconds) * time.Second)
 		}
-		if err := tx.Model(&d.Target{}).Where("id = ?", saved.ID).Select("enabled", "observation_seq", "obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at", "obs_last_failure_at", "obs_retry_after_seconds", "next_check_at").Updates(&saved).Error; err != nil {
+		if err := tx.Model(&d.Target{}).Where("id = ?", saved.ID).Select("enabled", "observation_seq", "obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_channel_visibility", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at", "obs_last_failure_at", "obs_retry_after_seconds", "next_check_at").Updates(&saved).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&d.Operation{TargetID: saved.ID, RouteVersion: saved.RouteVersion, Sequence: saved.ObservationSeq, Source: "enable", State: observation.State, ErrorClass: observation.ErrorClass, StartedAt: *observation.CheckedAt, FinishedAt: &now}).Error; err != nil {

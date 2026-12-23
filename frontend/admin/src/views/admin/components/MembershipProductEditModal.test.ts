@@ -246,7 +246,7 @@ describe('membership product editor component', () => {
     expect(await state.editor.save()).toBe(false)
     mocks.groups.mockResolvedValueOnce({ data: { data: { items: [], total: 0, page: 1, page_size: 100 } } })
     await state.editor.loadGroups(); await flush()
-    expect(document.body.textContent).toContain('已选群缺失'); expect(state.draft.target_ids).toEqual([1])
+    expect(document.body.textContent).toContain('所选项目缺失'); expect(state.draft.target_ids).toEqual([1])
     state.toggleTarget(1, false); expect(state.draft.target_ids).toEqual([])
   })
   it('expires permissions while open without losing the draft and links management in a new tab', async () => {

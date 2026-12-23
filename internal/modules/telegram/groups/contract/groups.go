@@ -91,6 +91,13 @@ type Identity struct {
 	Generation uint64
 	Running    bool
 }
+
+// ChannelRejection identifies a verified, unsupported chat without persisting it.
+type ChannelRejection string
+
+func (reason ChannelRejection) Error() string { return string(reason) }
+func (reason ChannelRejection) Unwrap() error { return ErrChatUnresolved }
+
 type ProbeResult struct {
 	Observation d.Observation
 	ErrorClass  string

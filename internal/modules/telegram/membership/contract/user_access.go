@@ -10,6 +10,7 @@ import (
 // ExpiresAt 永久或尚未形成账本资格时为 null；CanRequest 不是外部动作授权。
 type UserAccessGroup struct {
 	TargetID              uint       `json:"target_id,string"`
+	TargetKind            string     `json:"target_kind,omitempty"`
 	Title                 string     `json:"title"`
 	BeneficiaryTelegramID int64      `json:"beneficiary_telegram_id,string"`
 	Permanent             bool       `json:"permanent"`

@@ -12,7 +12,12 @@ const { t } = useI18n()
 const router = useRouter()
 const auth = useUserAuthStore()
 const label = computed(() => membershipTermLabel(props.product, props.skuId, t))
-const groupNames = computed(() => membershipGroupNames(props.product))
+const groupNames = computed(() => {
+  const names = membershipGroupNames(props.product)
+  const kinds = props.product?.membership?.target_kinds
+  if (!Array.isArray(kinds) || kinds.length !== names.length || !kinds.every(kind => kind === 'group' || kind === 'channel')) return names
+  return names.map((name, i) => t(`membershipPurchase.${kinds[i]}`, { name }))
+})
 const failed = ref(false)
 
 /** Preserve minimal SKU/source context and use the existing security binding UI. */

@@ -348,7 +348,7 @@ func (reader *membershipReaderStub) Display(_ context.Context, productID uint) (
 	if reader.config == nil {
 		return nil, reader.err
 	}
-	return &membership.DisplayConfig{SalesOpen: reader.config.Enabled, ProductID: reader.config.ProductID, Version: reader.config.Version, Quantity: reader.config.Quantity, Terms: reader.config.Terms, GroupNames: []string{"Group two", "<b>Group one</b>"}}, reader.err
+	return &membership.DisplayConfig{SalesOpen: reader.config.Enabled, ProductID: reader.config.ProductID, Version: reader.config.Version, Quantity: reader.config.Quantity, Terms: reader.config.Terms, GroupNames: []string{"Group two", "<b>Group one</b>"}, TargetKinds: []string{"channel", "group"}}, reader.err
 }
 
 type shopSalePolicy struct {
@@ -397,8 +397,8 @@ func TestShopMembershipProjection(t *testing.T) {
 		if !view.Membership || view.Available != enabled || view.Min != 1 || view.Max != 1 || len(view.SKUs) != 4 || len(reader.ids) != 1 || reader.ids[0] != 2 {
 			t.Fatalf("bad projection: %+v", view)
 		}
-		if !reflect.DeepEqual(view.GroupNames, []string{"Group two", "<b>Group one</b>"}) {
-			t.Fatalf("group names/order: %+v", view.GroupNames)
+		if !reflect.DeepEqual(view.GroupNames, []string{"Group two", "<b>Group one</b>"}) || !reflect.DeepEqual(view.TargetKinds, []string{"channel", "group"}) {
+			t.Fatalf("target names/kinds order: %v %v", view.GroupNames, view.TargetKinds)
 		}
 		for index, sku := range view.SKUs {
 			if sku.Available != enabled || sku.MembershipTerm == nil || sku.MembershipTerm.Months != config.Terms[index].Months || sku.MembershipTerm.Kind != config.Terms[index].Kind {

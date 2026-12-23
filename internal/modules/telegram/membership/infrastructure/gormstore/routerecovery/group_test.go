@@ -98,14 +98,13 @@ func (p *groupProbe) UnbanMembershipMember(context.Context, c.AccessJoinAction) 
 	return c.AccessAPIResult{Outcome: c.AccessSucceeded}
 }
 
-// groupFixture creates real membership tables and bindings with no contact table.
-func groupFixture(t *testing.T) (*GroupRecovery, *gorm.DB, Request, *groupProbe) {
+func seedAdmissionPermissions(t *testing.T, db *gorm.DB, kind string, generation uint64) {
 	t.Helper()
-	store, db, input := fixture(t)
-	input.ActorID = 7
 	for _, sql := range []string{
-		"ALTER TABLE telegram_bot_instances ADD COLUMN recovery_task_id integer DEFAULT 0",
-		"ALTER TABLE telegram_group_targets ADD COLUMN obs_generation integer DEFAULT 7",
+		"ALTER TABLE telegram_group_targets ADD COLUMN target_kind text DEFAULT 'group'",
+		"ALTER TABLE telegram_group_targets ADD COLUMN obs_chat_type text DEFAULT 'supergroup'",
+		"ALTER TABLE telegram_group_targets ADD COLUMN obs_channel_visibility text DEFAULT 'unknown'",
+		"ALTER TABLE telegram_group_targets ADD COLUMN obs_generation integer",
 		"ALTER TABLE telegram_group_targets ADD COLUMN obs_route_version integer DEFAULT 5",
 		"ALTER TABLE telegram_group_targets ADD COLUMN obs_sequence integer DEFAULT 1",
 		"ALTER TABLE telegram_group_targets ADD COLUMN observation_seq integer DEFAULT 1",
@@ -116,15 +115,28 @@ func groupFixture(t *testing.T) (*GroupRecovery, *gorm.DB, Request, *groupProbe)
 		"ALTER TABLE telegram_group_targets ADD COLUMN obs_can_restrict_members boolean DEFAULT 1",
 		"ALTER TABLE telegram_group_targets ADD COLUMN obs_observed_at datetime",
 		"CREATE TABLE telegram_recovery_tasks (id integer PRIMARY KEY,kind text,confirmed_actor_id integer,confirmed_at datetime,state text,version integer)",
-		"INSERT INTO telegram_recovery_tasks VALUES (3,'group_replace',7,'2026-01-01','recovering',1)",
 		"CREATE TABLE telegram_recovery_scope_slots (key text PRIMARY KEY,task_id integer)",
 		"INSERT INTO telegram_recovery_scope_slots VALUES ('target:2',3),('bot:1',3),('chat:-10',3),('chat:-20',3)",
+	} {
+		must(t, db.Exec(sql).Error)
+	}
+	must(t, db.Exec("INSERT INTO telegram_recovery_tasks VALUES (3,?,7,'2026-01-01','recovering',1)", kind).Error)
+	must(t, db.Exec("UPDATE telegram_group_targets SET obs_generation = ?, obs_observed_at = ? WHERE id = 2", generation, time.Now().UTC()).Error)
+}
+
+// groupFixture creates real membership tables and bindings with no contact table.
+func groupFixture(t *testing.T) (*GroupRecovery, *gorm.DB, Request, *groupProbe) {
+	t.Helper()
+	store, db, input := fixture(t)
+	input.ActorID = 7
+	for _, sql := range []string{
+		"ALTER TABLE telegram_bot_instances ADD COLUMN recovery_task_id integer DEFAULT 0",
 		"CREATE TABLE telegram_group_recovery_target_fences (task_id integer,target_id integer,old_bot_id integer,new_bot_id integer,old_chat_id integer,new_chat_id integer,initial_route_version integer,released_version integer,replaced_version integer)",
 		"INSERT INTO telegram_group_recovery_target_fences VALUES (3,2,1,1,-10,-20,4,0,9)",
 	} {
 		must(t, db.Exec(sql).Error)
 	}
-	must(t, db.Table("telegram_group_targets").Where("id = 2").Update("obs_observed_at", time.Now().UTC()).Error)
+	seedAdmissionPermissions(t, db, "group_replace", input.Generation)
 	must(t, db.AutoMigrate(&users.User{}, &external.Identity{}, &d.AccessSlot{}))
 	must(t, db.Create(&users.User{ID: 3, Email: "recovery@example.invalid", Status: constants.UserStatusActive}).Error)
 	must(t, db.Create(&external.Identity{UserID: 3, Provider: constants.UserOAuthProviderTelegram, ProviderUserID: "42"}).Error)
@@ -304,6 +316,48 @@ func TestGroupAuthorityLostAfterCreateKeepsUnknown(t *testing.T) {
 	must(t, db.First(&invite).Error)
 	if invite.State != "unknown" {
 		t.Fatal(invite.State)
+	}
+}
+
+func TestRecoveryAdmissionLocksRequireMatchingPrivateTarget(t *testing.T) {
+	for _, mode := range []string{"group_replace", "bot_replace"} {
+		t.Run(mode, func(t *testing.T) {
+			var db *gorm.DB
+			var session *groupSession
+			if mode == "group_replace" {
+				worker, conn, input, _ := groupFixture(t)
+				db = conn
+				session = &groupSession{worker: worker, request: input}
+			} else {
+				_, conn, input, _ := botFixture(t, false)
+				db = conn
+				seedAdmissionPermissions(t, db, mode, input.NewGeneration)
+				must(t, db.Exec("INSERT INTO telegram_recovery_scope_slots VALUES ('bot:9',3)").Error)
+				session = &groupSession{botRequest: &input, request: botScope(input).Request}
+			}
+			for _, tc := range []struct {
+				kind, chat, visibility string
+				allow                  bool
+			}{
+				{"", "supergroup", "unknown", true},
+				{"group", "supergroup", "unknown", true},
+				{"group", "channel", "private", false},
+				{"channel", "supergroup", "private", false},
+				{"channel", "channel", "public", false},
+				{"channel", "channel", "unknown", false},
+				{"invalid", "channel", "private", false},
+				{"channel", "channel", "private", true},
+			} {
+				must(t, db.Exec("UPDATE telegram_group_targets SET target_kind = ?, obs_chat_type = ?, obs_channel_visibility = ?", tc.kind, tc.chat, tc.visibility).Error)
+				if err := db.Transaction(session.fence); (err == nil) != tc.allow || err != nil && !errors.Is(err, c.ErrConflict) {
+					t.Fatalf("wrong admission decision for %+v: %v", tc, err)
+				}
+			}
+			must(t, db.Exec("UPDATE telegram_group_targets SET obs_observed_at = ?", time.Now().UTC().Add(-2*time.Minute)).Error)
+			if err := db.Transaction(session.fence); !errors.Is(err, c.ErrConflict) {
+				t.Fatalf("stale private observation accepted: %v", err)
+			}
+		})
 	}
 }
 

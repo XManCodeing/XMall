@@ -176,7 +176,7 @@ func replaceRecoveryRoute(tx *gorm.DB, target *d.Target, in c.RecoveryInput) err
 func resetObservationFields() map[string]any {
 	return map[string]any{
 		"obs_route_version": 0, "obs_sequence": 0, "obs_bot_telegram_id": 0, "obs_generation": 0,
-		"obs_chat_type": "", "obs_title": "", "obs_is_forum": false, "obs_is_member": false,
+		"obs_chat_type": "", "obs_channel_visibility": "unknown", "obs_title": "", "obs_is_forum": false, "obs_is_member": false,
 		"obs_member_status": "", "obs_can_manage_topics": false, "obs_can_invite_users": false,
 		"obs_can_restrict_members": false, "obs_state": "unknown", "obs_error_class": "route_changed",
 		"obs_source": "", "obs_checked_at": nil, "obs_observed_at": nil, "obs_last_success_at": nil,

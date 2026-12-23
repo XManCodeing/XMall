@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
-import { groupFresh, groupReady, groupState, validChatID, useTelegramGroups } from './useTelegramGroups'
+import { groupErrorKey, groupFresh, groupReady, groupState, validChatID, useTelegramGroups } from './useTelegramGroups'
 import { useTelegramGroupModules } from './useTelegramGroupModules'
 import type { GroupDetail } from '@/api/telegramGroups'
 const mocks = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), previewEnable: vi.fn(), patch: vi.fn(), check: vi.fn(), modules: vi.fn(), saveModule: vi.fn(), success: vi.fn(), info: vi.fn(), denied: [] as string[] }))
@@ -109,6 +109,13 @@ describe('group CAS and capability UI', () => {
     expect(validChatID('-9223372036854775808')).toBe(true)
     for (const id of ['123', '12453021421', '1001245302142', ' 12453021421 ']) expect(validChatID(id)).toBe(true)
     for (const id of ['-9223372036854775809', '9223372036854775808', '-0', '0', '01', '-01', '-1.2', '-1e3', '', '- 2', '@group', 'https://t.me/group']) expect(validChatID(id)).toBe(false)
+  })
+  it('requires a verified private channel and preserves the registration diagnosis', () => {
+    const channel = { ...item, target_kind: 'channel' as const, observation: { ...item.observation, chat_type: 'channel' } }
+    for (const channel_visibility of ['public', 'unknown', undefined, 'private'] as const) {
+      expect(groupReady({ ...channel, observation: { ...channel.observation, channel_visibility } }, now)).toBe(channel_visibility === 'private')
+    }
+    expect(groupErrorKey({ response: { status: 422, data: { error_class: 'channel_public' } } })).toBe('values.channel_public')
   })
   it('expires ready observations using frontend time and rejects mismatched routes', async () => {
     expect(groupReady(item, now)).toBe(true)

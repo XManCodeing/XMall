@@ -2,6 +2,7 @@
 package telegrambotrecovery
 
 import (
+	"cmp"
 	"context"
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	app "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/application/botreplacement"
@@ -14,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -176,7 +178,11 @@ func inventory(tx *gorm.DB, snapshot *d.Snapshot) error {
 		if (target.Purpose != "membership" && target.Purpose != "support") || target.RecoveryTaskID != 0 || target.Version == 0 || target.RouteVersion == 0 || target.TelegramChatID >= 0 {
 			return c.ErrConflict
 		}
-		snapshot.BotRoutes = append(snapshot.BotRoutes, d.BotRoute{TargetID: target.ID, ChatID: target.TelegramChatID, Version: target.Version, RouteVersion: target.RouteVersion, Purpose: target.Purpose, Enabled: target.Enabled})
+		kind := cmp.Or(target.TargetKind, "group")
+		if kind != "group" && !(kind == "channel" && target.Purpose == "membership") {
+			return c.ErrConflict
+		}
+		snapshot.BotRoutes = append(snapshot.BotRoutes, d.BotRoute{TargetID: target.ID, ChatID: target.TelegramChatID, Version: target.Version, RouteVersion: target.RouteVersion, Purpose: target.Purpose, TargetKind: kind, Enabled: target.Enabled})
 		snapshot.Scope.TargetIDs = append(snapshot.Scope.TargetIDs, strconv.FormatUint(uint64(target.ID), 10))
 		snapshot.Scope.ChatIDs = append(snapshot.Scope.ChatIDs, strconv.FormatInt(target.TelegramChatID, 10))
 	}
@@ -271,6 +277,11 @@ func (backend *Backend) Confirm(ctx context.Context, id uint, input c.Confirmati
 // sameSnapshot compares server-derived facts independent of normalized scope ordering.
 func sameSnapshot(current, saved d.Snapshot) bool {
 	current.Scope, saved.Scope = d.Scope{}, d.Scope{}
+	// Missing kind in a pre-channel snapshot means group. Never rewrite its stored routes.
+	saved.BotRoutes = slices.Clone(saved.BotRoutes)
+	for i := range saved.BotRoutes {
+		saved.BotRoutes[i].TargetKind = cmp.Or(saved.BotRoutes[i].TargetKind, "group")
+	}
 	return reflect.DeepEqual(current, saved)
 }
 

@@ -75,8 +75,9 @@ type MembershipTerm struct {
 type Product struct {
 	// Membership is based on configuration existence, never purchase_type or enabled.
 	Membership bool
-	// GroupNames contains only administrator-registered public names in configuration order.
+	// GroupNames and optional TargetKinds share the configured target order.
 	GroupNames                           []string
+	TargetKinds                          []string
 	ID                                   uint
 	Title, Description                   string
 	Summary, Image, URL, FulfillmentType string
@@ -132,6 +133,7 @@ type Payment struct {
 // IDs must be canonical positive decimal strings; permanent groups have no deadline.
 type MembershipGroup struct {
 	TargetID              string     `json:"target_id"`
+	TargetKind            string     `json:"target_kind,omitempty"`
 	Title                 string     `json:"title"`
 	BeneficiaryTelegramID string     `json:"beneficiary_telegram_id"`
 	Permanent             bool       `json:"permanent"`

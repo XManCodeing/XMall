@@ -366,6 +366,47 @@ func TestSupportV12UpgradeBaselineAndRestart(t *testing.T) {
 	}
 }
 
+func TestPrivateChannelTargetsV49(t *testing.T) {
+	for _, mode := range []string{"fresh", "upgrade", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			db := openVersionRunnerDB(t, filepath.Join(t.TempDir(), "channel.sqlite"))
+			if mode != "fresh" {
+				if err := runSchemaMigrations(db, 48, migrateTelegramGroups, schemaSteps[:47]...); err != nil {
+					t.Fatal(err)
+				}
+				// Remove the new columns from the current-model baseline to simulate v48.
+				for _, col := range []string{"obs_channel_visibility", "target_kind"} {
+					if err := db.Exec("ALTER TABLE telegram_group_targets DROP COLUMN " + col).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := db.Exec(`INSERT INTO telegram_group_targets (id, name, purpose, version, route_version, telegram_chat_id, occupancy_slot, observation_seq) VALUES (1, 'Legacy', 'membership', 3, 2, -1000000000001, 'chat:legacy', 0)`).Error; err != nil {
+					t.Fatal(err)
+				}
+				if mode == "interrupted" {
+					if err := db.Migrator().AddColumn(&groupsdomain.Target{}, "TargetKind"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for range 2 {
+				if err := runSchemaMigrations(db, 49, migrateTelegramGroups, schemaSteps[:48]...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var target groupsdomain.Target
+			if !db.Migrator().HasColumn(&target, "target_kind") || !db.Migrator().HasColumn(&target, "obs_channel_visibility") {
+				t.Fatal("missing target fields")
+			}
+			if mode != "fresh" {
+				if err := db.First(&target, 1).Error; err != nil || target.TargetKind != "group" || target.Observation.ChannelVisibility != "unknown" || target.RouteVersion != 2 || target.Version != 3 {
+					t.Fatalf("legacy target changed: %+v %v", target, err)
+				}
+			}
+		})
+	}
+}
+
 func TestTelegramGroupsV11UpgradeAndRestart(t *testing.T) {
 	for _, fresh := range []bool{true, false} {
 		db := openVersionRunnerDB(t, filepath.Join(t.TempDir(), "groups.sqlite"))
@@ -578,6 +619,8 @@ const preModuleEnableProjectionV11Fingerprint = "7cb6d249cb7915e2d13e9ca7e3b920d
 const preBotSafetyStageV21Fingerprint = "c812cdeea95a65bff73774876046a30e5ad1a97549fdabb242c89c55b9dd8840"
 
 var schemaFingerprints = map[int64]string{
+	// v49 adds target kind and channel visibility to existing Telegram targets.
+	49: "5fe313be64824c186d74de3e0c005db116399a1767809b0c154f7e5e39785dbf",
 	// v48 records idle-scan safety only; existing schemas and historical records remain unchanged.
 	48: "e2fe2af591fa7bed27b79be0e505e9299d3e46d8ebd05c4f6f2d80a3df63b503",
 	// v47 adds refund retry leases/backoff without replaying money or rewriting original commands.

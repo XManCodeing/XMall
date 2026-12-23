@@ -16,6 +16,7 @@ export interface GroupObservation {
   bot_telegram_id: string
   generation: number
   chat_type: string
+  channel_visibility?: 'private' | 'public' | 'unknown'
   title: string
   is_member: boolean
   is_forum: boolean
@@ -34,6 +35,7 @@ export interface GroupObservation {
 }
 export interface TelegramGroup {
   id: number
+  target_kind?: 'group' | 'channel'
   name: string
   purpose: GroupPurpose
   bot_instance_id: number

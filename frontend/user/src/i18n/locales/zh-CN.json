@@ -1,18 +1,19 @@
 {
   "membershipGroups": {
-    "title": "我的会员群",
-    "description": "查看各群权益与当前入群入口。申请链接不代表已入群，审批时仍会核验受益身份。",
-    "refresh": "刷新状态", "renew": "选购 / 续费", "loading": "正在查询会员群…",
-    "loadFailed": "会员群查询失败，请刷新重试或联系客服。", "empty": "暂无会员群权益。",
-    "group": "会员群", "expiry": "权益期限", "status": "当前状态", "action": "入群入口",
+    "title": "我的会员权益",
+    "description": "请用受益 Telegram 账号申请加入，审批通过后才能访问。",
+    "refresh": "刷新状态", "renew": "选购 / 续费", "loading": "正在查询会员权益…",
+    "loadFailed": "会员权益查询失败，请刷新重试或联系客服。", "empty": "暂无会员权益。",
+    "group": "群组与频道", "expiry": "权益期限", "status": "当前状态", "action": "加入方式",
     "identity": "受益 Telegram ID：{id}", "permanent": "永久权益", "expiresAt": "截至 {date}",
-    "expiryUnknown": "期限待确认", "apply": "申请入群", "getInvitation": "获取入群入口", "requesting": "正在获取…",
+    "expiryUnknown": "期限待确认", "apply": "申请加入", "applyChannel": "申请加入频道", "applyGroup": "申请入群", "getInvitation": "获取邀请链接", "requesting": "正在获取…",
     "loadMore": "加载更多", "support": "需要帮助？", "contactPage": "联系商家", "supportUnavailable": "商家尚未配置独立客服渠道，请在联系页面核实联系方式。",
-    "states": { "processing": "正在开通", "available": "入口可申请", "recovering": "入口正在恢复", "unknown": "结果待核对", "expired": "权益已到期", "revoked": "权益已撤销", "identity_mismatch": "绑定身份异常", "unavailable": "入口暂不可用", "member": "已观察到群成员" },
-    "hints": { "processing": "权益正在处理，请稍后刷新，无需再次付款。", "recovering": "入群入口正在恢复，原权益期限不变。", "unknown": "结果尚未确认，请刷新查询或联系客服，不要重复申请。", "identity_mismatch": "当前绑定与受益身份不一致，请联系客服核对；换绑不会迁移权益。" }
+    "states": { "processing": "正在开通", "available": "入口可申请", "recovering": "入口正在恢复", "unknown": "结果待核对", "expired": "权益已到期", "revoked": "权益已撤销", "identity_mismatch": "绑定身份异常", "unavailable": "入口暂不可用", "member": "已加入" },
+    "hints": { "processing": "权益正在处理，请稍后刷新，无需再次付款。", "recovering": "加入链接正在恢复，原权益期限不变。", "unknown": "结果尚未确认，请刷新查询或联系客服，不要重复申请。", "identity_mismatch": "当前绑定与受益身份不一致，请联系客服核对；换绑不会迁移权益。" }
   },
   "membershipPurchase": {
-    "groups": "包含群组",
+    "groups": "套餐内容",
+    "group": "群组：{name}", "channel": "频道：{name}",
     "selectPlan": "请选择会员套餐",
     "permanent": "永久会员",
     "months": "{months} 个月（{days} 天）",

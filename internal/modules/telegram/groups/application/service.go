@@ -74,6 +74,9 @@ func (s *Service) Check(ctx context.Context, id uint, route uint64, actor uint, 
 	defer cancel()
 	result := s.Probe.Check(probeCtx, target.BotInstanceID, target.TelegramChatID)
 	o := result.Observation
+	if o.ChannelVisibility == "" {
+		o.ChannelVisibility = "unknown"
+	}
 	o.RouteVersion = route
 	o.Sequence = op.Sequence
 	o.Source = source

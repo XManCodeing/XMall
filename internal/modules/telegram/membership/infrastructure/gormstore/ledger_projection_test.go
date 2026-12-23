@@ -420,8 +420,7 @@ func recoveryAdapter(t *testing.T, harness *accessHarness, mode string) *recover
 func TestInvalidInviteAdapterRecovery(t *testing.T) {
 	for _, mode := range []string{"zero", "later", "direct", "timeout", "postflight"} {
 		t.Run(mode, func(t *testing.T) {
-			h, ctx := accessSetup(t)
-			h.now = time.Now().UTC()
+			h, ctx := accessSetupAt(t, time.Now().UTC())
 			api := recoveryAdapter(t, h, mode)
 			if mode == "postflight" {
 				api.mode = "zero"
@@ -505,8 +504,7 @@ func TestInvalidInviteAdapterRecovery(t *testing.T) {
 func TestInvalidInviteLateEvidence(t *testing.T) {
 	for _, path := range []string{"expired", "scanned", "new_owner"} {
 		t.Run(path, func(t *testing.T) {
-			h, ctx := accessSetup(t)
-			h.now = time.Now().UTC()
+			h, ctx := accessSetupAt(t, time.Now().UTC())
 			api := recoveryAdapter(t, h, "zero")
 			entry, err := h.service.RequestMembershipInvite(ctx, h.identity, 1)
 			if err != nil {
@@ -652,7 +650,6 @@ func TestInvalidInviteEvidenceScope(t *testing.T) {
 // The original unknown approval, prior review reason and receipts survive; no automatic removal occurs.
 func TestAdminReconcileNeedsReview(t *testing.T) {
 	h, ctx := accessSetup(t)
-	h.now = time.Now().UTC()
 	recoveryAdapter(t, h, "valid")
 	entry := accessActive(t, h, ctx)
 	input := c.AccessJoinRequest{BotID: 9, UpdateID: 1, ChatID: -1001, TelegramID: h.identity.TelegramID, InviteLink: entry.Link, ReceivedAt: h.now}

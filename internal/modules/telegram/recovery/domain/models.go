@@ -71,6 +71,7 @@ type BotRoute struct {
 	Version      uint64 `json:"version,string"`
 	RouteVersion uint64 `json:"route_version,string"`
 	Purpose      string `json:"purpose"`
+	TargetKind   string `json:"target_kind,omitempty"`
 	Enabled      bool   `json:"enabled"`
 	NewChatID    int64  `json:"new_chat_id,string,omitempty"`
 }

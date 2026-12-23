@@ -1,6 +1,7 @@
 package telegrambotrecovery
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -60,12 +61,17 @@ func ownedTask(ctx context.Context, tx *gorm.DB, id uint, version uint64) (*c.De
 	if !reflect.DeepEqual(actual, expected) {
 		return nil, c.ErrStale
 	}
-	var count int64
-	if err := tx.Model(&gd.Target{}).Where("bot_instance_id IN ?", []uint{detail.Snapshot.Old.BotID, detail.Snapshot.New.BotID}).Count(&count).Error; err != nil {
+	var targets []gd.Target
+	if err := tx.Select("id", "target_kind").Where("bot_instance_id IN ?", []uint{detail.Snapshot.Old.BotID, detail.Snapshot.New.BotID}).Order("id ASC").Limit(len(detail.Snapshot.BotRoutes) + 1).Find(&targets).Error; err != nil {
 		return nil, err
 	}
-	if int(count) != len(detail.Snapshot.BotRoutes) {
+	if len(targets) != len(detail.Snapshot.BotRoutes) {
 		return nil, c.ErrStale
+	}
+	for i, route := range detail.Snapshot.BotRoutes {
+		if targets[i].ID != route.TargetID || cmp.Or(targets[i].TargetKind, "group") != cmp.Or(route.TargetKind, "group") {
+			return nil, c.ErrStale
+		}
 	}
 	if detail.Task.State == d.Switching {
 		if err := checkModules(tx, detail.Snapshot, false); err != nil {

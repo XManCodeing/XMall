@@ -45,6 +45,13 @@ const { can, canList, items, page, pageSize, total, botFilter, purposeFilter, lo
   saving, checkingID, now, enableChecking, enableNotice, toggleEnabled, valid, openEditor, reloadEditor, save, check } = useTelegramGroups()
 const { instances, refresh, refreshError: instanceError, loading: instancesLoading, canList: canListInstances } = useTelegramBotInstances()
 const label = (value: string) => te(`telegramBot.groups.values.${value}`) ? t(`telegramBot.groups.values.${value}`) : value || '—'
+const targetLabel = (item: TelegramGroup) => {
+  if (item.target_kind === 'group') return label('target_group')
+  if (item.target_kind !== 'channel') return ''
+  if (item.observation.channel_visibility === 'public') return label('public_channel')
+  return groupFresh(item, now.value) && item.observation.channel_visibility === 'private'
+    ? label('private_channel') : label('channel')
+}
 const date = (value: string | null) => value ? formatDate(value) : '—'
 const yesNo = (value: boolean) => t(`telegramBot.groups.${value ? 'yes' : 'no'}`)
 const permissionFields = ['is_member', 'is_forum', 'can_manage_topics', 'can_invite_users', 'can_restrict_members'] as const
@@ -78,7 +85,7 @@ onMounted(() => { void load(); void refresh() })
         <TableHead class="px-6 py-3">{{ t('telegramBot.groups.name') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.purpose') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.instance') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.chatID') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.enabled') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramSupportSettings.reception') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.capabilities') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.groups.lastSuccess') }}</TableHead><TableHead class="px-6 py-3 text-right">{{ t('telegramBot.instances.actions') }}</TableHead>
       </TableRow></TableHeader><TableBody class="divide-y divide-border">
         <TableRow v-for="item in items" :key="item.id" class="hover:bg-muted/30">
-          <TableCell class="px-6 py-4"><p class="font-medium">{{ item.name }}</p></TableCell>
+          <TableCell class="px-6 py-4"><p class="font-medium">{{ item.name }}</p><p class="text-xs text-muted-foreground">{{ targetLabel(item) }}</p></TableCell>
           <TableCell class="px-6 py-4">{{ label(item.purpose) }}</TableCell><TableCell class="px-6 py-4">{{ item.bot_instance_id }}</TableCell><TableCell class="px-6 py-4 font-mono">{{ item.telegram_chat_id }}</TableCell><TableCell class="px-6 py-4"><Badge :variant="membershipStatusVariant(item.enabled ? 'active' : 'inactive')">{{ yesNo(item.enabled) }}</Badge></TableCell>
           <TableCell class="px-6 py-4">
             <SupportGroupBinding v-if="item.purpose === 'support'" :group="item" :now="now" :revision="bindingRevision" :disabled="bindingBusy || saving || loading" @busy="bindingBusy = $event" @saved="bindingRevision++" />
@@ -134,11 +141,11 @@ onMounted(() => { void load(); void refresh() })
         <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm">
           <div v-for="entry in [
             ['instance', detail.bot_instance_id], ['botIdentity', detail.observation.bot_telegram_id], ['chatID', detail.telegram_chat_id], ['purpose', label(detail.purpose)],
-            ['chatType', label(detail.observation.chat_type)], ['memberStatus', label(detail.observation.member_status)], ['version', detail.version], ['routeVersion', detail.route_version],
+            ['chatType', detail.target_kind === 'channel' ? targetLabel(detail) : label(detail.observation.chat_type)], ['memberStatus', label(detail.observation.member_status)], ['version', detail.version], ['routeVersion', detail.route_version],
             ['lastAttempt', date(detail.observation.checked_at)], ['observedAt', date(detail.observation.observed_at)], ['lastSuccess', date(detail.observation.last_success_at)], ['lastFailure', date(detail.observation.last_failure_at)],
             ['freshUntil', date(detail.fresh_until)], ['source', label(detail.observation.source)], ['errorClass', label(detail.observation.error_class)], ['retryAfter', detail.observation.retry_after_seconds], ['nextCheck', date(detail.next_check_at)],
           ]" :key="String(entry[0])" class="flex justify-between gap-3 border-b border-border py-1"><dt class="text-muted-foreground">{{ t(`telegramBot.groups.${entry[0]}`) }}</dt><dd class="break-all text-right">{{ entry[1] }}</dd></div>
-          <div v-for="field in permissionFields" :key="field" class="flex justify-between gap-3 border-b border-border py-1"><dt class="text-muted-foreground">{{ label(field) }}</dt><dd>{{ yesNo(detail.observation[field]) }}</dd></div>
+          <div v-for="field in permissionFields.filter(key => detail?.target_kind !== 'channel' || (key !== 'can_manage_topics' && key !== 'is_forum'))" :key="field" class="flex justify-between gap-3 border-b border-border py-1"><dt class="text-muted-foreground">{{ label(field) }}</dt><dd>{{ yesNo(detail.observation[field]) }}</dd></div>
         </dl>
         <p class="text-sm">{{ t('telegramBot.groups.missing') }}: {{ detail.missing_capabilities?.map(label).join(', ') || '—' }}</p>
         <p class="text-sm">{{ t('telegramBot.groups.affected') }}: {{ (groupFresh(detail, now) ? detail.affected_functions : [detail.purpose])?.map(label).join(', ') || '—' }}</p>

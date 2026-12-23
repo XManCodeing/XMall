@@ -255,21 +255,133 @@ func (sink *eventSink) Run(_ context.Context, _ uint, limit int) (int, error) {
 // runtimeFixture creates one registered group; no contact or account provisioning exists in the bridge.
 func runtimeFixture() (*Runtime, *eventSink) {
 	sink := &eventSink{}
-	bridge := &Runtime{Service: sink, Lifecycle: sink, Groups: eventStore{target: groupdomain.Target{ID: 9, BotInstanceID: 2, TelegramChatID: -1009}}, Routes: eventRoutes{route: membership.AccessRoute{TargetID: 9, BotID: 2, ChatID: -1009, RouteVersion: 3, Generation: 4}}}
+	bridge := &Runtime{Service: sink, Lifecycle: sink, Groups: eventStore{target: groupdomain.Target{ID: 9, Purpose: "membership", Enabled: true, BotInstanceID: 2, TelegramChatID: -1009, RouteVersion: 3}}, Routes: eventRoutes{route: membership.AccessRoute{TargetID: 9, BotID: 2, ChatID: -1009, RouteVersion: 3, Generation: 4}}}
 	return bridge, sink
 }
 
 // TestRuntimeJoinUsesApplicantNotTemporaryChat proves the event needs no private contact and never uses user_chat_id as identity.
 func TestRuntimeJoinUsesApplicantNotTemporaryChat(t *testing.T) {
 	bridge, sink := runtimeFixture()
-	update := runtime.Update{ID: 11, Type: "chat_join_request", ChatID: -1009, ChatType: "supergroup", UserID: 999, JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: 77}, UserChatID: 888, Date: time.Now().Unix(), InviteLink: &runtime.InviteLink{InviteLink: "https://t.me/+synthetic-only", CreatesJoinRequest: true}}}
+	bridge.Bots = actorStore{instance: d.Instance{ID: 2, TelegramID: 12345, Generation: 4, Enabled: true, Mode: "internal", State: "running"}}
+	update := runtime.Update{ID: 11, Type: "chat_join_request", ChatID: -1009, ChatType: "supergroup", UserID: 999, JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: 77}, UserChatID: 888, Date: time.Now().Unix(), InviteLink: &runtime.InviteLink{InviteLink: "https://t.me/+synthetic-only", Creator: runtime.UserReference{ID: 12345, IsBot: true}, CreatesJoinRequest: true}}}
 	messages, err := bridge.Handle(context.Background(), 2, update)
-	if err != nil || len(messages) != 0 || sink.join == nil || sink.join.TelegramID != 77 || sink.join.ChatID != -1009 || sink.observed != nil {
-		t.Fatalf("unexpected join dispatch: join=%+v err=%v", sink.join, err)
+	if err != nil || len(messages) != 0 || sink.join == nil || sink.join.TelegramID != 77 || sink.join.ChatID != -1009 || sink.join.InviteLink != update.JoinRequest.InviteLink.InviteLink || sink.observed != nil {
+		t.Fatalf("unexpected join dispatch: %v", err)
 	}
+	update.ID++
 	update.JoinRequest.InviteLink.IsRevoked = true
-	if _, err := bridge.Handle(context.Background(), 2, update); err != nil || sink.join.InviteLink != "" {
+	if _, err := bridge.Handle(context.Background(), 2, update); err != nil || sink.join.UpdateID != update.ID || sink.join.InviteLink != "" {
 		t.Fatal("revoked platform link must never reach trusted invitation matching")
+	}
+}
+
+func TestRuntimeChannelJoinEvidence(t *testing.T) {
+	for _, scenario := range []string{"issued", "legacy_link", "missing", "missing_creator", "db_id", "foreign", "stale_bot", "missing_bot", "primary", "limited", "direct", "masked", "ellipsis", "prefix", "special"} {
+		t.Run(scenario, func(t *testing.T) {
+			bridge, sink := runtimeFixture()
+			store := bridge.Groups.(eventStore)
+			store.target.TargetKind = "channel"
+			bridge.Groups = store
+			bot := d.Instance{ID: 2, TelegramID: 12345, Generation: 4, Enabled: true, Mode: "internal", State: "running"}
+			link := &runtime.InviteLink{InviteLink: "https://t.me/+synthetic-only", Creator: runtime.UserReference{ID: bot.TelegramID, IsBot: true}, CreatesJoinRequest: true}
+			join := &runtime.JoinRequest{User: runtime.UserReference{ID: 77}, Date: 100, UserChatID: 888, InviteLink: link}
+			wantLink := ""
+			switch scenario {
+			case "issued":
+				wantLink = link.InviteLink
+			case "legacy_link":
+				link.InviteLink = "https://t.me/joinchat/synthetic-only"
+				wantLink = link.InviteLink
+			case "missing":
+				join.InviteLink = nil
+			case "missing_creator":
+				link.Creator = runtime.UserReference{}
+			case "db_id":
+				link.Creator.ID = int64(bot.ID)
+			case "foreign":
+				link.Creator.ID++
+			case "stale_bot":
+				bot.Generation++
+			case "primary":
+				link.IsPrimary = true
+			case "limited":
+				link.MemberLimit = 1
+			case "direct":
+				link.CreatesJoinRequest = false
+			case "masked":
+				link.InviteLink += "..."
+			case "ellipsis":
+				link.InviteLink += "…"
+			case "prefix":
+				link.Name, link.InviteLink = link.InviteLink, "https://t.me/+"
+			case "special":
+				join.QueryID = "special"
+			}
+			if scenario != "missing_bot" {
+				bridge.Bots = actorStore{instance: bot}
+			}
+			update := runtime.Update{ID: 12, Type: "chat_join_request", ChatID: -1009, ChatType: "channel", UserID: 999, JoinRequest: join}
+			messages, err := bridge.Handle(context.Background(), 2, update)
+			if err != nil || len(messages) != 0 || sink.observed != nil || sink.join == nil || sink.join.BotID != 2 || sink.join.ChatID != -1009 || sink.join.TelegramID != 77 || sink.join.UpdateID != 12 || sink.join.ReceivedAt.Unix() != 100 || sink.join.InviteLink != wantLink {
+				t.Fatalf("wrong application watermark or unsafe invitation match: %v", err)
+			}
+		})
+	}
+}
+
+func TestRuntimeMembershipEventScope(t *testing.T) {
+	for _, scenario := range []string{"channel", "group", "unregistered_channel", "group_as_channel", "channel_as_group", "support", "post", "edited_post", "bot_update", "wrong_route", "changed_route"} {
+		t.Run(scenario, func(t *testing.T) {
+			bridge, sink := runtimeFixture()
+			store, routes := bridge.Groups.(eventStore), bridge.Routes.(eventRoutes)
+			store.target.TargetKind = "channel"
+			update := runtime.Update{ID: 12, Type: "chat_member", ChatID: -1009, ChatType: "channel", Member: &runtime.MemberUpdate{Operator: runtime.UserReference{ID: 99}, Subject: runtime.UserReference{ID: 77}, Date: 100, New: runtime.ChatMember{User: runtime.UserReference{ID: 77}, Status: "member"}}}
+			switch scenario {
+			case "group":
+				store.target.TargetKind, update.ChatType = "group", "supergroup"
+			case "unregistered_channel":
+				update.ChatID--
+			case "group_as_channel":
+				store.target.TargetKind = ""
+			case "channel_as_group":
+				update.ChatType = "supergroup"
+			case "support":
+				store.target.Purpose = "support"
+			case "post":
+				update.Type = "channel_post"
+			case "edited_post":
+				update.Type = "edited_channel_post"
+			case "bot_update":
+				update.Type = "my_chat_member"
+			case "wrong_route":
+				routes.route.ChatID--
+			case "changed_route":
+				routes.route.RouteVersion++
+			}
+			bridge.Groups, bridge.Routes = store, routes
+			events := []runtime.Update{update}
+			if update.Type == "chat_member" {
+				events = append(events, runtime.Update{ID: 13, Type: "chat_join_request", ChatID: update.ChatID, ChatType: update.ChatType,
+					JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: 77}, Date: 100}})
+			}
+			for _, event := range events {
+				_, err := bridge.Handle(context.Background(), 2, event)
+				if scenario == "wrong_route" || scenario == "changed_route" {
+					if !errors.Is(err, membership.ErrConflict) {
+						t.Fatalf("wrong route not rejected: %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "channel" || scenario == "group" {
+				if sink.observed == nil || sink.observed.TelegramID != 77 || sink.observed.TargetID != 9 || sink.observed.RouteVersion != 3 || sink.observed.Status != "member" || sink.join == nil {
+					t.Fatal("registered membership event missing or attributed to operator")
+				}
+			} else if sink.observed != nil || sink.join != nil {
+				t.Fatal("out-of-scope membership event accepted")
+			}
+		})
 	}
 }
 
@@ -415,7 +527,7 @@ func entryFixture(t *testing.T) (*Website, *Runtime, *routerecovery.GroupRecover
 	entryMust(t, db.Create(&users.User{ID: 3, Email: "test@example.invalid", Status: constants.UserStatusActive}).Error)
 	entryMust(t, db.Create(&external.Identity{ID: 1, UserID: 3, Provider: constants.UserOAuthProviderTelegram, ProviderUserID: "42"}).Error)
 	entryMust(t, db.Create(&d.Instance{ID: 1, TelegramID: 100, Mode: "internal", Enabled: true, State: "running", Generation: 7}).Error)
-	entryMust(t, db.Create(&groupdomain.Target{ID: 2, RecoveryTaskID: 3, Purpose: "membership", Enabled: true, Version: 9, RouteVersion: 5, BotInstanceID: 1, TelegramChatID: -20, OccupancySlot: "chat:-20", ObservationSeq: 1, Observation: groupdomain.Observation{Generation: 7, RouteVersion: 5, Sequence: 1, State: "ready", IsMember: true, CanInviteUsers: true, CanRestrictMembers: true, ObservedAt: &now}}).Error)
+	entryMust(t, db.Create(&groupdomain.Target{ID: 2, RecoveryTaskID: 3, Purpose: "membership", Enabled: true, Version: 9, RouteVersion: 5, BotInstanceID: 1, TelegramChatID: -20, OccupancySlot: "chat:-20", ObservationSeq: 1, Observation: groupdomain.Observation{Generation: 7, BotTelegramID: 100, ChatType: "supergroup", MemberStatus: "administrator", RouteVersion: 5, Sequence: 1, State: "ready", IsMember: true, CanInviteUsers: true, CanRestrictMembers: true, ObservedAt: &now}}).Error)
 	entryMust(t, db.Create(&[]groupdomain.Route{{TargetID: 2, BotInstanceID: 1, TelegramChatID: -10, RouteVersion: 4, RetiredAt: &past}, {TargetID: 2, BotInstanceID: 1, TelegramChatID: -20, RouteVersion: 5}}).Error)
 	entryMust(t, db.Create(&groupdomain.RecoveryFence{TaskID: 3, TargetID: 2, OldBotID: 1, NewBotID: 1, OldChatID: -10, NewChatID: -20, InitialRouteVersion: 4, ReplacedVersion: 9}).Error)
 	snapshot := recoverydomain.Snapshot{Old: recoverydomain.Endpoint{TargetID: 2, BotID: 1, ChatID: -10}, New: recoverydomain.Endpoint{TargetID: 2, BotID: 1, ChatID: -20}, ExpectedOld: recoverydomain.Versions{Route: 4}, ExpectedNew: recoverydomain.Versions{Generation: 7}, Scope: recoverydomain.Scope{TargetIDs: []string{"2"}, BotIDs: []string{"1"}, ChatIDs: []string{"-10", "-20"}}}
@@ -482,7 +594,7 @@ func TestRecoveryWebsiteInboxCleanup(t *testing.T) {
 	if err == nil || response.InviteURL != "" {
 		t.Fatal("bot borrowed website secret")
 	}
-	update := runtime.Update{ID: 9, Type: "chat_join_request", ChatID: -20, ChatType: "supergroup", JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: 42}, Date: time.Now().Unix(), InviteLink: &runtime.InviteLink{InviteLink: entry.InviteURL, CreatesJoinRequest: true}}}
+	update := runtime.Update{ID: 9, Type: "chat_join_request", ChatID: -20, ChatType: "supergroup", JoinRequest: &runtime.JoinRequest{User: runtime.UserReference{ID: 42}, Date: time.Now().Unix(), InviteLink: &runtime.InviteLink{InviteLink: entry.InviteURL, Creator: runtime.UserReference{ID: 100, IsBot: true}, CreatesJoinRequest: true}}}
 	leased := runtime.WithExecutionFence(ctx, probe)
 	if _, err := bridge.Handle(leased, 1, update); err == nil {
 		t.Fatal("unpersisted update accepted")
@@ -553,6 +665,83 @@ func entryMemberEvent(t *testing.T, ctx context.Context, bridge *Runtime, probe 
 	_, err = bridge.Handle(runtime.WithExecutionFence(ctx, probe), 1, update)
 	entryMust(t, err)
 	entryMust(t, queue.FinishInbox(ctx, inbox.ID, inbox.Claim, "done", "", time.Now()))
+}
+
+// TestRecoveryChannelInbox keeps the live task, inbox and original inviter bound
+// together. A subsequent untrusted event must also retire an older decision.
+func TestRecoveryChannelInbox(t *testing.T) {
+	website, bridge, worker, input, probe := entryFixture(t)
+	ctx, cancel := context.WithTimeout(runtime.WithExecutionFence(context.Background(), probe), 10*time.Second)
+	defer cancel()
+	entryMust(t, probe.db.Model(&groupdomain.Target{}).Where("id = ?", input.TargetID).Updates(map[string]any{
+		"target_kind": "channel", "obs_chat_type": "channel", "obs_channel_visibility": "private",
+	}).Error)
+	_, err := worker.RecoverRoute(ctx, input)
+	entryMust(t, err)
+	entry, err := website.Request(ctx, 3, input.TargetID)
+	entryMust(t, err)
+	if entry.InviteURL == "" {
+		t.Fatal("missing original invite")
+	}
+	input.ActorID = 0
+	queue := runtimestore.New(probe.db)
+	receive := func(update runtime.Update) {
+		t.Helper()
+		raw, err := json.Marshal(update)
+		entryMust(t, err)
+		entryMust(t, queue.Accept(ctx, 1, 7, []d.Inbox{{UpdateID: update.ID, PayloadCipher: string(raw)}}, update.ID+1))
+		inbox, err := queue.ClaimInbox(ctx, 1, "channel-inbox", time.Now().Add(time.Minute))
+		entryMust(t, err)
+		if inbox == nil || inbox.UpdateID != update.ID {
+			t.Fatal("wrong inbox claim")
+		}
+		if update.ChatType != "channel" {
+			if err := worker.ReceiveUpdate(ctx, input, update); err == nil {
+				t.Fatal("group event accepted for a channel through the recovery worker")
+			}
+		}
+		_, err = bridge.Handle(ctx, 1, update)
+		entryMust(t, err)
+		entryMust(t, queue.FinishInbox(ctx, inbox.ID, inbox.Claim, "done", "", time.Now()))
+	}
+	date := time.Now().Unix() + 1 // later than the destination query in RecoverRoute
+	for i, test := range []struct {
+		user, creator int64
+		query, want   string
+	}{
+		{42, 100, "", "approve"},
+		{42, 100, "special", "needs_review"},
+		{43, 100, "", "decline"},
+		{43, 1, "", "needs_review"}, // database Bot ID, not its Telegram identity
+	} {
+		update := runtime.Update{ID: int64(i + 1), Type: "chat_join_request", ChatID: -20, ChatType: "channel", JoinRequest: &runtime.JoinRequest{
+			User: runtime.UserReference{ID: test.user}, UserChatID: 888, QueryID: test.query, Date: date,
+			InviteLink: &runtime.InviteLink{InviteLink: entry.InviteURL, Creator: runtime.UserReference{ID: test.creator, IsBot: true}, CreatesJoinRequest: true},
+		}}
+		receive(update)
+		var join memberdomain.AccessJoin
+		entryMust(t, probe.db.First(&join, "bot_id = ? AND update_id = ?", 1, update.ID).Error)
+		if join.ChatID != -20 || join.TelegramID != test.user || join.Decision != test.want || (join.InviteID == 0) != (test.want == "needs_review") {
+			t.Fatalf("wrong decision for update %d: %s", update.ID, join.Decision)
+		}
+	}
+	var pending int64
+	entryMust(t, probe.db.Model(&memberdomain.AccessOperation{}).Where("kind IN ? AND state <> ?", []string{"approve", "decline"}, "failed").Count(&pending).Error)
+	if pending != 0 || probe.approves != 0 {
+		t.Fatal("an old approval or refusal survived the latest untrusted request")
+	}
+	update := runtime.Update{ID: 5, Type: "chat_member", ChatID: -20, ChatType: "supergroup", Member: &runtime.MemberUpdate{
+		Operator: runtime.UserReference{ID: 99}, Subject: runtime.UserReference{ID: 42}, Date: date,
+		New: runtime.ChatMember{User: runtime.UserReference{ID: 42}, Status: "member"},
+	}}
+	receive(update)
+	update.ID, update.ChatType = 6, "channel"
+	receive(update)
+	var member memberdomain.AccessMember
+	entryMust(t, probe.db.First(&member, "chat_id = ? AND telegram_id = ?", -20, 42).Error)
+	if member.Sequence != update.ID || member.RouteVersion != input.NewRouteVersion || !member.IsMember {
+		t.Fatal("valid channel member evidence was lost")
+	}
 }
 
 // TestRecoveryActorAndRouteIsolation distinguishes admin resume from sponsor-authorized system reads.

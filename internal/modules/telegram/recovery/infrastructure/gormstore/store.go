@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -194,7 +195,18 @@ func prepare(input *c.PreflightInput) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	request, err := json.Marshal(input)
+	// Preserve pre-channel request-key replay without changing the stored snapshot.
+	// An explicit group and a missing kind share the old hash; channel remains distinct.
+	intent := *input
+	if intent.Kind == d.BotReplace {
+		intent.Snapshot.BotRoutes = slices.Clone(input.Snapshot.BotRoutes)
+		for i, route := range intent.Snapshot.BotRoutes {
+			if route.TargetKind == "group" {
+				intent.Snapshot.BotRoutes[i].TargetKind = ""
+			}
+		}
+	}
+	request, err := json.Marshal(intent)
 	if err != nil {
 		return "", "", err
 	}

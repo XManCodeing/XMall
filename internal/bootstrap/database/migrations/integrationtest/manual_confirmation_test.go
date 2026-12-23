@@ -45,7 +45,7 @@ func TestEncryptedMembershipShareV41Replay(t *testing.T) {
 		t.Fatalf("encrypted-share upgrade changed evidence: %v", err)
 	}
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{40, 41, 42, 43, 44, 45, 46, 47, 48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{40, 41, 42, 43, 44, 45, 46, 47, 48, 49}) {
 		t.Fatalf("encrypted-share ledger = %v: %v", versions, err)
 	}
 }
@@ -85,7 +85,7 @@ func TestMembershipShareV40Replay(t *testing.T) {
 		t.Fatalf("read-only upgrade changed data: %v", err)
 	}
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{39, 40, 41, 42, 43, 44, 45, 46, 47, 48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}) {
 		t.Fatalf("upgrade ledger = %v: %v", versions, err)
 	}
 }
@@ -140,7 +140,7 @@ func TestSupportDailyGateV38Replay(t *testing.T) {
 		}
 	}
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}) {
 		t.Fatalf("upgrade ledger = %v: %v", versions, err)
 	}
 }
@@ -176,7 +176,7 @@ func TestOrderScopedReadsV35Replay(t *testing.T) {
 		t.Fatal("read-contract upgrade rewrote historical operation")
 	}
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}) {
 		t.Fatalf("upgrade ledger = %v: %v", versions, err)
 	}
 }
@@ -359,7 +359,7 @@ func TestManualConfirmationBaseline(t *testing.T) {
 	assertEmptyTables(t, db)
 	assertUniqueness(t, db)
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{49}) {
 		t.Fatalf("baseline ledger = %v: %v", versions, err)
 	}
 }
@@ -382,7 +382,7 @@ func TestManualConfirmationV23Upgrade(t *testing.T) {
 	assertEmptyTables(t, db)
 	assertUniqueness(t, db)
 	var versions []int64
-	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48}) {
+	if err := db.Raw("SELECT version FROM schema_migrations ORDER BY version").Scan(&versions).Error; err != nil || !reflect.DeepEqual(versions, []int64{23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49}) {
 		t.Fatalf("upgrade ledger = %v: %v", versions, err)
 	}
 }

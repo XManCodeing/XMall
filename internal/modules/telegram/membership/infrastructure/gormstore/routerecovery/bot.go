@@ -286,7 +286,8 @@ func (session *groupSession) botAdmissionFence(tx *gorm.DB) error {
 			return c.ErrConflict
 		}
 	}
-	if err := matchedLock(tx.Table("telegram_group_targets").Where("id = ? AND obs_generation = ? AND obs_route_version = ? AND obs_sequence = observation_seq AND obs_state = ? AND obs_error_class = ? AND obs_is_member = ? AND obs_can_invite_users = ? AND obs_can_restrict_members = ? AND obs_observed_at > ? AND obs_observed_at <= ?", input.TargetID, input.NewGeneration, input.NewRouteVersion, "ready", "", true, true, true, time.Now().UTC().Add(-time.Minute), time.Now().UTC()), "version"); err != nil {
+	query := tx.Table("telegram_group_targets").Where("id = ?", input.TargetID)
+	if err := lockRecoveryPermissions(query, input.NewGeneration, input.NewRouteVersion); err != nil {
 		return err
 	}
 	return session.drained(tx)

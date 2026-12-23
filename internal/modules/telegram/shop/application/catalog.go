@@ -417,6 +417,9 @@ func (v *view) purchaseHeader(p *c.Product) {
 	if meta != "" {
 		v.say(meta)
 	}
+	if p.Membership {
+		v.membershipTargets(p)
+	}
 	summary := p.Summary
 	if summary == "" {
 		summary = p.Description

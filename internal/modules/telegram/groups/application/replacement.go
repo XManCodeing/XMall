@@ -42,7 +42,7 @@ func (service *Service) PreviewReplacement(ctx context.Context, input c.Replacem
 		return nil, c.ErrCapability
 	}
 	observation := result.Observation
-	if observation.BotTelegramID != identity.TelegramID || observation.Generation != identity.Generation || !observation.IsMember || len(Missing(d.Target{Purpose: source.Purpose, Observation: observation})) != 0 {
+	if observation.BotTelegramID != identity.TelegramID || observation.Generation != identity.Generation || !observation.IsMember || len(Missing(d.Target{Purpose: source.Purpose, TargetKind: source.TargetKind, Observation: observation})) != 0 {
 		return nil, c.ErrCapability
 	}
 	// Re-read after platform I/O: neither the source nor instance generation may drift.
@@ -50,7 +50,7 @@ func (service *Service) PreviewReplacement(ctx context.Context, input c.Replacem
 	if err != nil {
 		return nil, err
 	}
-	if current.BotInstanceID != source.BotInstanceID || current.TelegramChatID != source.TelegramChatID || current.Purpose != source.Purpose {
+	if current.BotInstanceID != source.BotInstanceID || current.TelegramChatID != source.TelegramChatID || current.Purpose != source.Purpose || current.TargetKind != source.TargetKind {
 		return nil, c.ErrConflict
 	}
 	latest, err := service.Probe.Instance(ctx, input.NewBotInstanceID)

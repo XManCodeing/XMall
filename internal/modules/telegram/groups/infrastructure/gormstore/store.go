@@ -84,6 +84,12 @@ func (s *Store) Save(ctx context.Context, v *d.Target, version, route uint64) er
 		if count != 0 {
 			return c.ErrConflict
 		}
+		if v.TargetKind == "" {
+			v.TargetKind = "group"
+		}
+		if v.TargetKind != "group" && (v.TargetKind != "channel" || v.Purpose != "membership") {
+			return c.ErrInvalid
+		}
 		if v.ID == 0 {
 			v.Version = 1
 			v.RouteVersion = 1
@@ -99,14 +105,14 @@ func (s *Store) Save(ctx context.Context, v *d.Target, version, route uint64) er
 			if err := s.guardBotRecovery(tx, old.BotInstanceID); err != nil {
 				return err
 			}
-			if old.RecoveryTaskID != 0 || old.Version != version || old.RouteVersion != route {
+			if old.RecoveryTaskID != 0 || old.Version != version || old.RouteVersion != route || old.TargetKind != v.TargetKind {
 				return c.ErrConflict
 			}
 			changed := old.BotInstanceID != v.BotInstanceID || old.TelegramChatID != v.TelegramChatID || old.Purpose != v.Purpose
 			if old.Enabled && changed {
 				return c.ErrConflict
 			}
-			if v.Enabled && (changed || old.Observation.State != "ready" || old.Observation.ErrorClass != "" || old.Observation.RouteVersion != old.RouteVersion || old.Observation.ObservedAt == nil || time.Since(*old.Observation.ObservedAt) > 5*time.Minute) {
+			if v.Enabled && (changed || len(d.MissingCapabilities(old)) != 0 || old.Observation.State != "ready" || old.Observation.ErrorClass != "" || old.Observation.RouteVersion != old.RouteVersion || old.Observation.ObservedAt == nil || time.Since(*old.Observation.ObservedAt) > 5*time.Minute) {
 				return c.ErrCapability
 			}
 			fields := map[string]any{"name": v.Name, "purpose": v.Purpose, "enabled": v.Enabled, "version": version + 1, "bot_instance_id": v.BotInstanceID, "telegram_chat_id": v.TelegramChatID, "occupancy_slot": v.OccupancySlot}
@@ -114,8 +120,9 @@ func (s *Store) Save(ctx context.Context, v *d.Target, version, route uint64) er
 			if changed {
 				v.RouteVersion++
 				fields["route_version"] = v.RouteVersion
-				fields["obs_state"] = "unknown"
-				fields["obs_error_class"] = "route_changed"
+				for key, value := range resetObservationFields() {
+					fields[key] = value
+				}
 				fields["next_check_at"] = now
 				fields["observation_seq"] = gorm.Expr("observation_seq + 1")
 				if err := tx.Model(&d.Route{}).Where("target_id = ? AND route_version = ?", v.ID, old.RouteVersion).Update("retired_at", now).Error; err != nil {
@@ -193,7 +200,7 @@ func (s *Store) FinishCheck(ctx context.Context, op *d.Operation, obs d.Observat
 		if target.RouteVersion == op.RouteVersion && target.ObservationSeq == op.Sequence {
 			target.Observation = obs
 			target.NextCheckAt = next
-			r := tx.Model(&d.Target{}).Where("id = ? AND route_version = ? AND observation_seq = ?", op.TargetID, op.RouteVersion, op.Sequence).Select("obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at", "obs_last_failure_at", "obs_retry_after_seconds", "next_check_at").Updates(&target)
+			r := tx.Model(&d.Target{}).Where("id = ? AND route_version = ? AND observation_seq = ?", op.TargetID, op.RouteVersion, op.Sequence).Select("obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_channel_visibility", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at", "obs_last_failure_at", "obs_retry_after_seconds", "next_check_at").Updates(&target)
 			if r.Error != nil {
 				return r.Error
 			}
@@ -230,6 +237,8 @@ func (s *Store) Modules(ctx context.Context, bot uint) ([]c.ModuleView, error) {
 		 m.enabled AS configured_enabled,
 		 CASE WHEN m.enabled = ? AND t.enabled = ? AND t.bot_instance_id = m.bot_instance_id
 		 AND t.purpose = m.partition AND t.recovery_task_id = 0 AND t.obs_state = ? AND t.obs_error_class = ?
+		 AND ((t.target_kind = 'group' AND t.obs_chat_type = 'supergroup') OR
+		      (t.target_kind = 'channel' AND t.purpose = 'membership' AND t.obs_chat_type = 'channel' AND t.obs_channel_visibility = 'private'))
 		 AND t.obs_route_version = t.route_version AND t.obs_observed_at > ?
 		 THEN ? ELSE ? END AS enabled`, true, true, "ready", "", time.Now().UTC().Add(-5*time.Minute), true, false).
 		Joins("LEFT JOIN telegram_group_targets AS t ON t.id = m.target_id").
@@ -252,7 +261,7 @@ func (s *Store) SaveModule(ctx context.Context, v *d.ModuleConfig, version uint6
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, v.TargetID).Error; err != nil {
 				return err
 			}
-			if target.BotInstanceID != v.BotInstanceID || target.Purpose != v.Partition || !target.Enabled || target.Observation.State != "ready" || target.Observation.RouteVersion != target.RouteVersion || target.Observation.ObservedAt == nil || time.Since(*target.Observation.ObservedAt) > 5*time.Minute {
+			if target.BotInstanceID != v.BotInstanceID || target.Purpose != v.Partition || !target.Enabled || len(d.MissingCapabilities(target)) != 0 || target.Observation.State != "ready" || target.Observation.RouteVersion != target.RouteVersion || target.Observation.ObservedAt == nil || time.Since(*target.Observation.ObservedAt) > 5*time.Minute {
 				return c.ErrCapability
 			}
 		}

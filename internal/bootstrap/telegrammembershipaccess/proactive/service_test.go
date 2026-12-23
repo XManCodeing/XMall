@@ -119,6 +119,18 @@ func (access feedbackAccess) ListMemberships(context.Context, m.AccessIdentity, 
 	return []m.AccessGroup{access.group}, nil
 }
 
+// TestMembershipFeedbackKeepsUnknownTargetNeutral verifies that an invite is not admission.
+func TestMembershipFeedbackKeepsUnknownTargetNeutral(t *testing.T) {
+	for locale, want := range map[string]string{"zh-CN": "申请加入", "zh-TW": "申請加入", "en-US": "Request to join"} {
+		for _, stage := range []string{"preparing", "ready", "slow", "failed", "unknown", "send_failed", "send_unknown"} {
+			message, label := feedbackText(locale, stage, 20)
+			if label != want || !strings.Contains(message, "#20") || strings.Contains(message, "群") || strings.Contains(message, "已加入") || strings.Contains(message, "already a member") {
+				t.Fatalf("%s/%s: %s %s", locale, stage, message, label)
+			}
+		}
+	}
+}
+
 // TestMembershipFeedbackShowsEntitlementNotLinkTerm checks all locales and denies incomplete evidence.
 func TestMembershipFeedbackShowsEntitlementNotLinkTerm(t *testing.T) {
 	expiry := time.Date(2027, 1, 2, 19, 4, 0, 0, time.UTC)

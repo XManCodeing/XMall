@@ -157,7 +157,7 @@ func TestRecoveryInterruptedReplaySingleConnection(t *testing.T) {
 		t.Fatalf("changed intent or moved modules: %+v", replaced)
 	}
 	observation := replaced.Target.Observation
-	if observation != (d.Observation{State: "unknown", ErrorClass: "route_changed"}) {
+	if observation != (d.Observation{State: "unknown", ErrorClass: "route_changed", ChannelVisibility: "unknown"}) {
 		t.Fatalf("old evidence retained: %+v", observation)
 	}
 	now := time.Now().UTC()

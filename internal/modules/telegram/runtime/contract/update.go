@@ -123,6 +123,7 @@ type MemberUpdate struct {
 	ViaChatFolderInviteLink bool          `json:"via_chat_folder_invite_link,omitempty"`
 }
 type JoinRequest struct {
+	QueryID    string        `json:"query_id,omitempty"` // special requests cannot use ordinary chat/user approval
 	User       UserReference `json:"user"`
 	UserChatID int64         `json:"user_chat_id"` // temporary reachability, not a permanent private chat route
 	Date       int64         `json:"date"`

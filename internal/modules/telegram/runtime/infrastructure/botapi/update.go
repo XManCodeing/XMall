@@ -89,7 +89,7 @@ func mapUpdate(raw api.Update) c.Update {
 	case raw.ChatJoinRequest != nil:
 		q := raw.ChatJoinRequest
 		u.Type, from, chat = "chat_join_request", &q.From, &q.Chat
-		u.JoinRequest = &c.JoinRequest{User: userRef(q.From), UserChatID: q.UserChatID, Date: q.Date, Bio: q.Bio, InviteLink: inviteRef(q.InviteLink)}
+		u.JoinRequest = &c.JoinRequest{QueryID: q.QueryID, User: userRef(q.From), UserChatID: q.UserChatID, Date: q.Date, Bio: q.Bio, InviteLink: inviteRef(q.InviteLink)}
 	}
 	if message != nil {
 		chat = &message.Chat

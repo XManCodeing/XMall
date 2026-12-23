@@ -183,7 +183,17 @@ type cleanupRacePlatform struct {
 	*accessHarness
 	revokedLinks []string
 	onRevoke     func()
-	bans         int
+	bans, unbans int
+	queries      int
+	limitedQuery int
+}
+
+func (platform *cleanupRacePlatform) GetMembershipMember(ctx context.Context, input c.AccessJoinAction) c.AccessMemberResult {
+	platform.queries++
+	if platform.queries == platform.limitedQuery {
+		return c.AccessMemberResult{AccessAPIResult: c.AccessAPIResult{Outcome: c.AccessRetryable, ErrorClass: "rate_limited", RetryAfter: 17 * time.Minute}}
+	}
+	return platform.accessHarness.GetMembershipMember(ctx, input)
 }
 
 // RevokeMembershipInvite 记录本次物理链接并执行测试回调，返回模拟结果。
@@ -198,12 +208,232 @@ func (platform *cleanupRacePlatform) RevokeMembershipInvite(_ context.Context, _
 // BanMembershipMember 记录模拟踢人，不访问真实平台。
 func (platform *cleanupRacePlatform) BanMembershipMember(context.Context, c.AccessJoinAction) c.AccessAPIResult {
 	platform.bans++
+	platform.memberStatus = "kicked"
 	return c.AccessAPIResult{Outcome: c.AccessSucceeded}
 }
 
 // UnbanMembershipMember 返回模拟解禁结果。
 func (platform *cleanupRacePlatform) UnbanMembershipMember(context.Context, c.AccessJoinAction) c.AccessAPIResult {
+	platform.unbans++
+	platform.memberStatus = "left"
 	return c.AccessAPIResult{Outcome: c.AccessSucceeded}
+}
+
+// TestCleanupMissedRejoin 不发新的 chat_member。审批后查询可能尚未看到已加入，失效时必须再核对一次。
+func TestCleanupMissedRejoin(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, afterApproval, atCheck string
+		queries, removals                    int
+	}{
+		{"expiry", "channel", "member", "member", 4, 1},
+		{"revocation", "channel", "left", "member", 4, 1},
+		{"restricted", "channel", "restricted", "member", 4, 1},
+		{"group", "group", "left", "member", 4, 1},
+		{"still_left", "channel", "left", "left", 1, 0},
+		{"renewed", "channel", "left", "member", 1, 0},
+		{"manual_ban", "channel", "left", "kicked", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ctx := accessSetup(t)
+			if err := h.db.Model(&gd.Target{}).Where("id = ?", h.route.TargetID).Update("target_kind", tc.target).Error; err != nil {
+				t.Fatal(err)
+			}
+			entry := accessActive(t, h, ctx)
+			if ok, err := h.store.ObserveAccess(ctx, c.AccessObservation{TargetID: 1, BotID: 9, ChatID: -1001, RouteVersion: 1, TelegramID: h.identity.TelegramID, Status: "left", ObservedAt: h.now, Source: "chat_member", Sequence: 1}); err != nil || !ok {
+				t.Fatal("initial departure", err)
+			}
+			h.now = h.now.Add(time.Hour)
+			platform := &cleanupRacePlatform{accessHarness: h}
+			h.service.Platform, h.memberStatus = platform, "left"
+			h.afterCall = func() { h.memberStatus = tc.afterApproval }
+			h.onMember = func(context.Context) { h.now = h.now.Add(time.Second) }
+			if err := h.service.ReceiveMembershipJoin(ctx, c.AccessJoinRequest{BotID: 9, ChatID: -1001, UpdateID: 2, TelegramID: h.identity.TelegramID, InviteLink: entry.Link, ReceivedAt: h.now}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.service.RunAccess(ctx, 9, 10); err != nil || h.approvals != 1 || platform.queries != 2 {
+				t.Fatalf("approvals=%d queries=%d err=%v", h.approvals, platform.queries, err)
+			}
+			var member d.AccessMember
+			if err := h.db.First(&member).Error; err != nil || member.Status != tc.afterApproval || member.ObservationSource != "query" || !member.ObservedAt.Equal(h.now.Add(-time.Second)) {
+				t.Errorf("post-approval observation: status=%s source=%s time=%v err=%v", member.Status, member.ObservationSource, member.ObservedAt, err)
+			}
+			if tc.name == "revocation" {
+				if err := h.db.AutoMigrate(s.LifecycleModels()...); err != nil {
+					t.Fatal(err)
+				}
+				key := d.SourceKey{EntitlementScope: d.EntitlementScope{TargetID: 1, BeneficiaryTelegramID: h.identity.TelegramID}, OrderItemID: 1}
+				if err := h.store.RevokeSource(ctx, key, h.now); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				expireCleanupHarness(t, h)
+			}
+			h.memberStatus, platform.queries = tc.atCheck, 0
+			if tc.name == "expiry" {
+				h.onMember = nil // 同一时钟刻度内完成 check 和 verify 也不能重新入队。
+			}
+			service, err := a.NewLifecycle(h.store, h, platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Now = h.service.Now
+			for round := 0; round < 2; round++ {
+				if _, err := service.Scan(ctx, 9, 100); err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "renewed" && round == 0 {
+					renewCleanupEntitlement(t, h)
+				}
+				if _, err := service.Run(ctx, 9, 10); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := h.service.RunAccess(ctx, 9, 10); err != nil {
+					t.Fatal(err)
+				}
+				h.now = h.now.Add(time.Minute)
+			}
+			var tasks int64
+			if err := h.db.Model(&d.AccessOperation{}).Where("kind = ?", "lifecycle").Count(&tasks).Error; err != nil {
+				t.Fatal(err)
+			}
+			if platform.queries != tc.queries || platform.bans != tc.removals || platform.unbans != tc.removals || len(platform.revokedLinks) != 1 || tasks != 1 {
+				t.Fatalf("queries=%d ban=%d unban=%d revoke=%d tasks=%d", platform.queries, platform.bans, platform.unbans, len(platform.revokedLinks), tasks)
+			}
+		})
+	}
+}
+
+// TestCleanupLateApproval 已覆盖撤权的离开证据不重查，晚到审批或未知回执则再核对一次。
+func TestCleanupLateApproval(t *testing.T) {
+	for _, outcome := range []string{c.AccessSucceeded, c.AccessUnknown} {
+		t.Run(outcome, func(t *testing.T) {
+			h, ctx := accessSetup(t)
+			entry := accessActive(t, h, ctx)
+			if err := h.service.ReceiveMembershipJoin(ctx, c.AccessJoinRequest{BotID: 9, ChatID: -1001, UpdateID: 2, TelegramID: h.identity.TelegramID, InviteLink: entry.Link, ReceivedAt: h.now}); err != nil {
+				t.Fatal(err)
+			}
+			approve, err := h.store.ClaimAccess(ctx, 9, "late-approval-lease", h.now, time.Minute)
+			if err != nil || approve.Kind != "approve" {
+				t.Fatal("claim approval", err)
+			}
+			if err := h.db.AutoMigrate(s.LifecycleModels()...); err != nil {
+				t.Fatal(err)
+			}
+			key := d.SourceKey{EntitlementScope: d.EntitlementScope{TargetID: 1, BeneficiaryTelegramID: h.identity.TelegramID}, OrderItemID: 1}
+			if err := h.store.RevokeSource(ctx, key, h.now); err != nil {
+				t.Fatal(err)
+			}
+			h.now = h.now.Add(time.Second)
+			if _, err := h.store.ObserveAccess(ctx, c.AccessObservation{TargetID: 1, BotID: 9, ChatID: -1001, RouteVersion: 1, TelegramID: h.identity.TelegramID, Status: "left", ObservedAt: h.now, Source: "query"}); err != nil {
+				t.Fatal(err)
+			}
+			platform := &cleanupRacePlatform{accessHarness: h}
+			service, err := a.NewLifecycle(h.store, h, platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Now = h.service.Now
+			h.onMember = func(context.Context) { h.now = h.now.Add(time.Second) }
+			for i := 0; i < 3; i++ {
+				h.now = h.now.Add(time.Second)
+				if i == 1 {
+					if err := h.store.FinishAccess(ctx, approve, c.AccessAPIResult{Outcome: outcome}, "", "", h.now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := service.Scan(ctx, 9, 100); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := service.Run(ctx, 9, 10); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && platform.queries != 0 {
+					t.Fatal("fresh departure queried before a new approval result")
+				}
+			}
+			if platform.queries != 4 || platform.bans != 1 || platform.unbans != 1 {
+				t.Fatalf("queries=%d ban=%d unban=%d", platform.queries, platform.bans, platform.unbans)
+			}
+		})
+	}
+}
+
+// TestApprovalPostflightRateLimit 发送审批后成员查询限流，只读核对须退避，不能重放审批。
+func TestApprovalPostflightRateLimit(t *testing.T) {
+	h, ctx := accessSetup(t)
+	entry := accessActive(t, h, ctx)
+	platform := &cleanupRacePlatform{accessHarness: h, limitedQuery: 2}
+	h.service.Platform = platform
+	if err := h.service.ReceiveMembershipJoin(ctx, c.AccessJoinRequest{BotID: 9, ChatID: -1001, UpdateID: 2, TelegramID: h.identity.TelegramID, InviteLink: entry.Link, ReceivedAt: h.now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.RunAccess(ctx, 9, 10); err != nil {
+		t.Fatal(err)
+	}
+	var parent d.AccessOperation
+	if err := h.db.First(&parent, "kind = ?", "approve").Error; err != nil || parent.State != c.AccessUnknown || parent.ErrorClass != "rate_limited" {
+		t.Errorf("approval state=%s class=%s err=%v", parent.State, parent.ErrorClass, err)
+	}
+	h.now = h.now.Add(17*time.Minute - time.Second)
+	if _, err := h.service.RunAccessReconcile(ctx, 9, 10); err != nil || platform.queries != 2 || h.approvals != 1 {
+		t.Fatalf("early reconciliation: queries=%d approvals=%d err=%v", platform.queries, h.approvals, err)
+	}
+	h.now = h.now.Add(time.Second)
+	if _, err := h.service.RunAccessReconcile(ctx, 9, 10); err != nil || platform.queries != 3 || h.approvals != 1 {
+		t.Fatalf("due reconciliation: queries=%d approvals=%d err=%v", platform.queries, h.approvals, err)
+	}
+}
+
+// TestMemberQueryRateLimit 模拟适配器的 429，在退避结束前不重查也不继续写入。
+func TestMemberQueryRateLimit(t *testing.T) {
+	for _, phase := range []string{"approve", "check", "ban", "unban"} {
+		t.Run(phase, func(t *testing.T) {
+			h, ctx := accessSetup(t)
+			entry := accessActive(t, h, ctx)
+			platform := &cleanupRacePlatform{accessHarness: h, limitedQuery: 1}
+			kind, run := "approve", h.service.RunAccess
+			if phase == "approve" {
+				h.service.Platform = platform
+				if err := h.service.ReceiveMembershipJoin(ctx, c.AccessJoinRequest{BotID: 9, ChatID: -1001, UpdateID: 2, TelegramID: h.identity.TelegramID, InviteLink: entry.Link, ReceivedAt: h.now}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				expireCleanupHarness(t, h)
+				service, err := a.NewLifecycle(h.store, h, platform)
+				if err != nil {
+					t.Fatal(err)
+				}
+				service.Now = h.service.Now
+				if _, err := service.Scan(ctx, 9, 100); err != nil {
+					t.Fatal(err)
+				}
+				kind, run = "lifecycle", service.Run
+				platform.limitedQuery = map[string]int{"check": 1, "ban": 2, "unban": 3}[phase]
+			}
+			if _, err := run(ctx, 9, 10); err != nil {
+				t.Fatal(err)
+			}
+			var op d.AccessOperation
+			if err := h.db.First(&op, "kind = ?", kind).Error; err != nil {
+				t.Fatal(err)
+			}
+			if op.State != c.AccessRetryable || op.ErrorClass != "rate_limited" || !op.NextAttemptAt.Equal(h.now.Add(17*time.Minute)) || kind == "lifecycle" && op.LifecyclePhase != phase {
+				t.Errorf("phase=%s state=%s class=%s delay=%s", op.LifecyclePhase, op.State, op.ErrorClass, op.NextAttemptAt.Sub(h.now))
+			}
+			h.now = h.now.Add(17*time.Minute - time.Second)
+			wantBans := 0
+			if phase == "unban" {
+				wantBans = 1
+			}
+			if _, err := run(ctx, 9, 10); err != nil || platform.queries != platform.limitedQuery || h.approvals != 0 || platform.bans != wantBans || platform.unbans != 0 {
+				t.Fatalf("early retry: queries=%d approvals=%d ban=%d unban=%d err=%v", platform.queries, h.approvals, platform.bans, platform.unbans, err)
+			}
+			h.now = h.now.Add(time.Second)
+			if count, err := run(ctx, 9, 1); err != nil || count != 1 {
+				t.Fatalf("due retry: count=%d err=%v", count, err)
+			}
+		})
+	}
 }
 
 // TestCleanupMissingMemberObservation 通过既有生命周期只读查询落可信事实，不把缺失观测当离群。

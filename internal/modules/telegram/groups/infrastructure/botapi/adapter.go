@@ -82,7 +82,34 @@ func (a *Adapter) Check(ctx context.Context, bot uint, chatID int64) c.ProbeResu
 	if chat.ID != chatID || member.User.ID != i.TelegramID {
 		return c.ProbeResult{ErrorClass: "invalid_response"}
 	}
-	result := c.ProbeResult{Observation: d.Observation{BotTelegramID: i.TelegramID, Generation: i.Generation, ChatType: chat.Type, Title: chat.Title, IsForum: chat.IsForum, MemberStatus: member.Status, IsMember: member.Status == "administrator" || member.Status == "creator" || member.Status == "member" || (member.Status == "restricted" && member.IsMember), CanManageTopics: member.Permissions["can_manage_topics"], CanInviteUsers: member.Permissions["can_invite_users"], CanRestrictMembers: member.Permissions["can_restrict_members"]}}
+	return chatObservation(chat, member, i.TelegramID, i.Generation)
+}
+
+// chatObservation is used only after getChat and the bot's own getChatMember
+// have both succeeded and their IDs and execution fences have been verified.
+func chatObservation(chat telegramapi.Chat, member telegramapi.ChatMember, botID int64, generation uint64) c.ProbeResult {
+	result := c.ProbeResult{Observation: d.Observation{BotTelegramID: botID, Generation: generation, ChannelVisibility: "unknown", ChatType: chat.Type, Title: chat.Title, IsForum: chat.IsForum, MemberStatus: member.Status, IsMember: member.Status == "administrator" || member.Status == "creator" || member.Status == "member" || (member.Status == "restricted" && member.IsMember), CanManageTopics: member.Permissions["can_manage_topics"], CanInviteUsers: member.Permissions["can_invite_users"], CanRestrictMembers: member.Permissions["can_restrict_members"]}}
+	if chat.IsDirectMessages {
+		result.ErrorClass = "channel_direct_messages"
+		return result
+	}
+	if chat.Type == "channel" {
+		visibility := "private"
+		if chat.Username != "" {
+			visibility = "public"
+		}
+		for _, username := range chat.ActiveUsernames {
+			if username != "" {
+				visibility = "public"
+				break
+			}
+		}
+		result.Observation.ChannelVisibility = visibility
+		if chat.GuardBot != nil {
+			result.ErrorClass = "channel_guard_unsupported"
+			return result
+		}
+	}
 	// Only verified self membership is evidence of anonymous administration; API errors are not.
 	if member.Status == "administrator" && member.IsAnonymous {
 		result.ErrorClass = "anonymous_admin"

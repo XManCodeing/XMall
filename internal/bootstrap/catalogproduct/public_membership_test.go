@@ -53,7 +53,7 @@ func publicMembershipRequest(router *gin.Engine, path string) *httptest.Response
 func seedPublicMembership(t *testing.T, db *gorm.DB, terms []d.SKUTerm) {
 	t.Helper()
 	for index, name := range []string{"Z group", `<b>A & group</b>`} {
-		if err := db.Model(&gd.Target{}).Where("id = ?", index+1).Update("name", name).Error; err != nil {
+		if err := db.Model(&gd.Target{}).Where("id = ?", index+1).Updates(map[string]any{"name": name, "target_kind": []string{"group", "channel"}[index]}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,8 +159,8 @@ func TestPublicMembershipProjection(t *testing.T) {
 					if view == nil || view.ConfigVersion != 7 || view.Quantity != 1 || view.SalesOpen || len(view.Terms) != len(test.terms) {
 						t.Fatalf("projection: %+v", view)
 					}
-					if strings.Join(view.GroupNames, "|") != "Z group|<b>A & group</b>" {
-						t.Fatalf("group names/order: %+v", view.GroupNames)
+					if strings.Join(view.GroupNames, "|") != "Z group|<b>A & group</b>" || strings.Join(view.TargetKinds, "|") != "group|channel" {
+						t.Fatalf("target names/kinds order: %v %v", view.GroupNames, view.TargetKinds)
 					}
 					for index, term := range view.Terms {
 						expected := test.terms[index]
@@ -187,6 +187,19 @@ func TestPublicMembershipProjection(t *testing.T) {
 				t.Fatalf("ordinary contract: %s", result.Body.String())
 			}
 		})
+	}
+}
+
+// TestPublicMembershipUnknownKind keeps legacy names and avoids shifting types.
+func TestPublicMembershipUnknownKind(t *testing.T) {
+	services, db := adminSetup(t)
+	seedPublicMembership(t, db, []d.SKUTerm{{ProductID: 1, SKUID: 11, Kind: "months", Months: 2}})
+	if err := db.Model(&gd.Target{}).Where("id = 1").Update("target_kind", "unknown").Error; err != nil {
+		t.Fatal(err)
+	}
+	result := publicMembershipRequest(publicMembershipRouter(services, ms.New(db)), "/products/membership")
+	if !strings.Contains(result.Body.String(), `"group_names"`) || strings.Contains(result.Body.String(), `"target_kinds"`) {
+		t.Fatal("invalid kinds must not suppress or mislabel legacy names")
 	}
 }
 

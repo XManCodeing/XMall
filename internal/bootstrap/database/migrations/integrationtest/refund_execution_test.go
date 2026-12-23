@@ -53,7 +53,7 @@ func TestRefundExecutionV44Upgrade(t *testing.T) {
 	if audit.ExecutionVersion != 0 || len(audit.Executions) != 0 || audit.SnapshotHash != "original" || len(audit.SourceIDs) != 1 || audit.SourceIDs[0] != 12 || audit.OrderItemID != 13 {
 		t.Fatalf("legacy audit changed: %+v", audit)
 	}
-	assertRefundMigrationLedger(t, db, []int64{43, 44, 45, 46, 47, 48})
+	assertRefundMigrationLedger(t, db, []int64{43, 44, 45, 46, 47, 48, 49})
 }
 
 // TestMembershipRefundRetryV47Upgrade preserves pending/queued commands and money evidence.
@@ -73,7 +73,7 @@ func TestMembershipRefundRetryV47Upgrade(t *testing.T) {
 		if err := migrations.AutoMigrate(); err != nil {
 			t.Fatalf("v46 -> v47 attempt %d: %v", attempt, err)
 		}
-		assertRefundMigrationLedger(t, db, []int64{45, 46, 47, 48})
+		assertRefundMigrationLedger(t, db, []int64{45, 46, 47, 48, 49})
 		after = nil
 		if err := db.Raw(historyQuery).Scan(&after).Error; err != nil || !reflect.DeepEqual(before, after) {
 			t.Fatalf("migration changed original refund commands: before=%v after=%v err=%v", before, after, err)
@@ -144,7 +144,7 @@ func TestProactiveIdleV48UpgradePreservesHistory(t *testing.T) {
 		if err := migrations.AutoMigrate(); err != nil {
 			t.Fatal(err)
 		}
-		assertRefundMigrationLedger(t, db, []int64{47, 48})
+		assertRefundMigrationLedger(t, db, []int64{47, 48, 49})
 		after = nil
 		if err := db.Raw(schemaQuery).Scan(&after).Error; err != nil || !reflect.DeepEqual(before, after) {
 			t.Fatalf("behavior upgrade changed schema: err=%v", err)
