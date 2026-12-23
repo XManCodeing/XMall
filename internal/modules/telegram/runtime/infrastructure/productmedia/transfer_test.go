@@ -27,7 +27,7 @@ func TestTransferWrapperDoesNotFallbackRetryOrTouchMedia(t *testing.T) {
 	failure := errors.New("uncertain")
 	fake := &transferFake{err: failure}
 	wrapper := New(fake, "/must-not-open", nil)
-	request := rt.TransferRequest{TargetType: rt.TargetSupportGroup, BusinessRef: "session", RouteVersion: 3, ChatID: -10, ThreadID: 9, ProtectContent: true, Contents: []rt.TransferContent{{Kind: "photo", FileID: "photo"}, {Kind: "video", FileID: "video"}}}
+	request := rt.TransferRequest{TargetType: rt.TargetSupportGroup, BusinessRef: "session", RouteVersion: 3, ChatID: -10, ThreadID: 9, Contents: []rt.TransferContent{{Kind: "photo", FileID: "photo"}, {Kind: "video", FileID: "video"}}}
 	result, err := wrapper.Transfer(context.Background(), "test", request)
 	if !errors.Is(err, failure) || fake.calls != 1 || !reflect.DeepEqual(request, fake.request) || len(result.Messages) != 1 || result.Messages[0].MessageID != 7 {
 		t.Fatal(result, err, fake.calls)

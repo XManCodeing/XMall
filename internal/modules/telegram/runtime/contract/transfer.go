@@ -27,8 +27,8 @@ type TransferContent struct {
 
 // TransferRequest carries an already-authorized destination. The caller must
 // recheck actor, current route and reply mapping before invoking Transfer.
-// Contents contains one message or 2..10 ordered album items. Runtime and the
-// support adapter force ProtectContent=true until an explicit policy is approved.
+// Contents contains one message or 2..10 ordered album items. The retired
+// protect_content field in queued requests is intentionally ignored on decode.
 // ReplyMessageID is a trusted destination message ID, never the unverified inbound reply ID.
 type TransferRequest struct {
 	// SourceChatID and SourceMessageIDs opt into native forwarding. Only support_ready
@@ -42,7 +42,6 @@ type TransferRequest struct {
 	ChatID           int64             `json:"chat_id"`
 	ThreadID         int64             `json:"thread_id"`
 	ReplyMessageID   int64             `json:"reply_message_id,omitempty"`
-	ProtectContent   bool              `json:"protect_content"`
 	Contents         []TransferContent `json:"contents"`
 }
 

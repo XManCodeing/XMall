@@ -71,7 +71,7 @@ func (adapter Adapter) Transfer(ctx context.Context, token string, request c.Tra
 	if err != nil {
 		return c.TransferResult{}, &sendError{code: 400, kind: "invalid_content"}
 	}
-	wire := api.TransferRequest{SourceChatID: request.SourceChatID, SourceMessageIDs: request.SourceMessageIDs, ChatID: request.ChatID, ThreadID: request.ThreadID, ReplyMessageID: request.ReplyMessageID, ProtectContent: true}
+	wire := api.TransferRequest{SourceChatID: request.SourceChatID, SourceMessageIDs: request.SourceMessageIDs, ChatID: request.ChatID, ThreadID: request.ThreadID, ReplyMessageID: request.ReplyMessageID}
 	for _, content := range request.Contents {
 		wire.Contents = append(wire.Contents, api.TransferContent{Kind: content.Kind, Text: content.Text,
 			Entities: transferEntities(content.Entities), FileID: content.FileID, FileSize: content.FileSize,

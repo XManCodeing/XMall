@@ -14,16 +14,16 @@ import (
 
 type transferRuntimeAPI struct {
 	c.API
-	cancel    context.CancelFunc
-	result    c.TransferResult
-	err       error
-	calls     int
-	protected bool
+	cancel  context.CancelFunc
+	result  c.TransferResult
+	err     error
+	calls   int
+	request c.TransferRequest
 }
 
 func (api *transferRuntimeAPI) Transfer(_ context.Context, _ string, request c.TransferRequest) (c.TransferResult, error) {
 	api.calls++
-	api.protected = request.ProtectContent
+	api.request = request
 	if api.cancel != nil {
 		api.cancel()
 	}
@@ -109,8 +109,8 @@ func TestTransferDurableReceiptCancellationAndPartialOutcomes(t *testing.T) {
 			}
 			store.item = &d.Delivery{ID: 1, TargetType: "support_group", ChatID: -100, Purpose: "support_ready", Operation: "send", PayloadCipher: cipher}
 			NewRuntime(manager, nil, &targetHandler{routedHandler: &routedHandler{}}).deliver(ctx, &d.Instance{ID: 1}, "dummy", &lifecycleLease{}, cancel)
-			if api.calls != 1 || !api.protected || store.writes != 2 || store.status != scenario.status || !reflect.DeepEqual(store.receipt.MessageIDs, scenario.ids) {
-				t.Fatalf("calls=%d protected=%v writes=%d status=%s ids=%v", api.calls, api.protected, store.writes, store.status, store.receipt.MessageIDs)
+			if api.calls != 1 || !reflect.DeepEqual(api.request, *message.Transfer) || store.writes != 2 || store.status != scenario.status || !reflect.DeepEqual(store.receipt.MessageIDs, scenario.ids) {
+				t.Fatalf("calls=%d request=%+v writes=%d status=%s ids=%v", api.calls, api.request, store.writes, store.status, store.receipt.MessageIDs)
 			}
 		})
 	}

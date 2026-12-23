@@ -51,14 +51,14 @@ func EncodeReadyTransfer(source r.Update, binding DeliveryBinding, ref string) (
 	return message, nil
 }
 
-// TransferEnvelope builds matching nested/outer destinations with content
-// protection enabled. It performs no I/O and never introduces legacy fields.
+// TransferEnvelope builds matching nested/outer destinations without changing
+// the original content. It performs no I/O and never introduces legacy fields.
 func TransferEnvelope(target r.TargetType, ref, purpose string, chat, thread int64, route uint64, reply int64, contents []r.TransferContent) r.Message {
 	kind := "album"
 	if len(contents) == 1 {
 		kind = contents[0].Kind
 	}
-	return r.Message{TargetType: target, BusinessRef: ref, Purpose: purpose, Operation: "send", ChatID: chat, ThreadID: thread, RouteVersion: route, TargetKind: kind, Transfer: &r.TransferRequest{TargetType: target, BusinessRef: ref, RouteVersion: route, ChatID: chat, ThreadID: thread, ReplyMessageID: reply, ProtectContent: true, Contents: contents}}
+	return r.Message{TargetType: target, BusinessRef: ref, Purpose: purpose, Operation: "send", ChatID: chat, ThreadID: thread, RouteVersion: route, TargetKind: kind, Transfer: &r.TransferRequest{TargetType: target, BusinessRef: ref, RouteVersion: route, ChatID: chat, ThreadID: thread, ReplyMessageID: reply, Contents: contents}}
 }
 
 // ValidTransferEnvelope independently checks nested fields and forbids mixed
@@ -68,7 +68,7 @@ func ValidTransferEnvelope(message r.Message) bool {
 	if transfer == nil {
 		return true
 	} // Legacy pure-text dispatches remain readable.
-	if !transfer.ProtectContent || transfer.TargetType != message.TargetType || transfer.BusinessRef != message.BusinessRef || transfer.RouteVersion != message.RouteVersion || transfer.ChatID != message.ChatID || transfer.ThreadID != message.ThreadID || len(transfer.Contents) < 1 || len(transfer.Contents) > 10 {
+	if transfer.TargetType != message.TargetType || transfer.BusinessRef != message.BusinessRef || transfer.RouteVersion != message.RouteVersion || transfer.ChatID != message.ChatID || transfer.ThreadID != message.ThreadID || len(transfer.Contents) < 1 || len(transfer.Contents) > 10 {
 		return false
 	}
 	if transfer.SourceChatID != 0 || len(transfer.SourceMessageIDs) != 0 {

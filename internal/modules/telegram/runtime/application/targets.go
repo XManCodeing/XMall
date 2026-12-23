@@ -324,8 +324,7 @@ func validateTransferEnvelope(item *d.Delivery, message c.Message) error {
 	return nil
 }
 
-// executeTransfer requires receipt storage before sending and forces destination
-// protection regardless of persisted client input. It never calls legacy Apply.
+// executeTransfer requires receipt storage before sending and never calls legacy Apply.
 func (runtime *Runtime) executeTransfer(ctx context.Context, token string, message c.Message) (c.DeliveryResult, c.DeliveryReceipt, error) {
 	var receipt c.DeliveryReceipt
 	if _, ok := runtime.manager.Store.(c.DeliveryReceiptStore); !ok {
@@ -336,7 +335,6 @@ func (runtime *Runtime) executeTransfer(ctx context.Context, token string, messa
 		return c.DeliveryResult{}, receipt, unsupportedDelivery{}
 	}
 	request := *message.Transfer
-	request.ProtectContent = true
 	result, err := transport.Transfer(ctx, token, request)
 	var first c.DeliveryResult
 	if len(result.Messages) > 0 {

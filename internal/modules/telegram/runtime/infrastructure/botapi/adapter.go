@@ -157,21 +157,19 @@ func (a Adapter) Apply(ctx context.Context, token string, m c.Message) (c.Delive
 	kind := m.TargetKind
 	switch operation {
 	case "send":
-		// Preserve legacy protection on all sends; delivery files are explicitly
-		// protected too. Never derive protection from markup or parse mode.
 		switch {
 		case m.ForceDocument || (!hasPhoto && m.Purpose != "panel" && m.Purpose != "broadcast" && len([]rune(m.Text)) > 4000):
 			name := m.MediaName
 			if name == "" {
 				name = "order.txt"
 			}
-			sent, err = client.SendDocument(ctx, api.SendDocumentRequest{ChatID: m.ChatID, Filename: name, Data: []byte(m.Text), ReplyMarkup: keyboard, ProtectContent: true})
+			sent, err = client.SendDocument(ctx, api.SendDocumentRequest{ChatID: m.ChatID, Filename: name, Data: []byte(m.Text), ReplyMarkup: keyboard})
 			kind = "document"
 		case hasPhoto:
-			sent, err = client.SendPhoto(ctx, api.SendPhotoRequest{ChatID: m.ChatID, Data: m.Photo, FileID: m.FileID, URL: m.PhotoURL, Filename: m.MediaName, Caption: m.Text, ParseMode: m.ParseMode, ReplyMarkup: keyboard, ProtectContent: true})
+			sent, err = client.SendPhoto(ctx, api.SendPhotoRequest{ChatID: m.ChatID, Data: m.Photo, FileID: m.FileID, URL: m.PhotoURL, Filename: m.MediaName, Caption: m.Text, ParseMode: m.ParseMode, ReplyMarkup: keyboard})
 			kind = "photo"
 		default:
-			sent, err = client.SendMessage(ctx, api.SendMessageRequest{ChatID: m.ChatID, ThreadID: m.ThreadID, Text: m.Text, ParseMode: m.ParseMode, ReplyMarkup: keyboard, ProtectContent: true})
+			sent, err = client.SendMessage(ctx, api.SendMessageRequest{ChatID: m.ChatID, ThreadID: m.ThreadID, Text: m.Text, ParseMode: m.ParseMode, ReplyMarkup: keyboard})
 			kind = "text"
 		}
 	case "edit":

@@ -21,6 +21,9 @@ func TestApplyRoutesExactlyOneOperation(t *testing.T) {
 	}{
 		{"panel text budget", "sendMessage", "text", c.Message{Purpose: "panel", Text: strings.Repeat("a", 4096)}},
 		{"legacy", "sendMessage", "text", c.Message{Text: "hello"}},
+		{"delivery text", "sendMessage", "text", c.Message{Purpose: "delivery", Text: "order code"}},
+		{"broadcast", "sendMessage", "text", c.Message{Purpose: "broadcast", Text: "news"}},
+		{"cached photo", "sendPhoto", "photo", c.Message{Purpose: "panel", FileID: "cached"}},
 		{"text", "editMessageText", "text", c.Message{Operation: "edit", Text: "<b>hello</b>", ParseMode: "HTML", TargetKind: "text"}},
 		{"caption", "editMessageCaption", "photo", c.Message{Operation: "edit", Text: "caption", TargetKind: "photo"}},
 		{"text to photo", "editMessageMedia", "photo", c.Message{Operation: "edit", Text: "caption", TargetKind: "text", FileID: "cached"}},
@@ -43,8 +46,8 @@ func TestApplyRoutesExactlyOneOperation(t *testing.T) {
 						t.Fatal(err)
 					}
 					defer r.MultipartForm.RemoveAll()
-					if r.FormValue("protect_content") != "true" {
-						t.Error("delivery not protected")
+					if r.FormValue("protect_content") != "false" {
+						t.Error("delivery file must allow saving and forwarding")
 					}
 					f, h, err := r.FormFile("document")
 					if err != nil {
@@ -59,8 +62,8 @@ func TestApplyRoutesExactlyOneOperation(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Fatal(err)
 					}
-					if strings.HasPrefix(tc.method, "send") && body["protect_content"] != true {
-						t.Error("send protection regressed")
+					if strings.HasPrefix(tc.method, "send") && body["protect_content"] != nil {
+						t.Error("new messages must omit protect_content")
 					}
 					if strings.HasPrefix(tc.method, "edit") || tc.method == "deleteMessage" {
 						if body["message_id"] != float64(99) {

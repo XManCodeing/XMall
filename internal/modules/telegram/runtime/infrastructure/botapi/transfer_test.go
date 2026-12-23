@@ -37,6 +37,37 @@ func TestVerificationCardTransport(t *testing.T) {
 	}
 }
 
+func TestSupportTransferAllowsSavingAndForwarding(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		req    c.TransferRequest
+	}{
+		{"forwardMessage", c.TransferRequest{TargetType: c.TargetSupportGroup, ChatID: -10, ThreadID: 9, SourceChatID: 42, SourceMessageIDs: []int64{11}}},
+		{"sendMessage", c.TransferRequest{TargetType: c.TargetSupportPrivate, ChatID: 42}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if req.URL.Path != "/bottest/"+tc.method || string(body["protect_content"]) != "false" {
+					t.Errorf("unexpected transfer: %s protect_content=%s", req.URL.Path, body["protect_content"])
+				}
+				fmt.Fprintf(w, `{"ok":true,"result":{"message_id":7,"chat":{"id":%d}}}`, tc.req.ChatID)
+			}))
+			defer server.Close()
+			adapter := Adapter{Options: []api.Option{api.WithBaseURL(server.URL)}}
+			tc.req.BusinessRef, tc.req.RouteVersion = "session", 1
+			tc.req.Contents = []c.TransferContent{{Kind: "text", Text: "hello"}}
+			result, err := adapter.Transfer(context.Background(), "test", tc.req)
+			if err != nil || len(result.Messages) != 1 || result.Messages[0].MessageID != 7 {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}
+
 func TestSupportTransferClassifiesFailuresAndKeepsPartialIDs(t *testing.T) {
 	for _, scenario := range []struct {
 		name        string
@@ -118,7 +149,7 @@ func TestSupportControlTransportPinsTopicAndDoesNotWidenReady(t *testing.T) {
 		if err := json.NewDecoder(request.Body).Decode(&wire); err != nil {
 			t.Error(err)
 		}
-		if !strings.HasSuffix(request.URL.Path, "/sendMessage") || wire["chat_id"] != float64(-10) || wire["message_thread_id"] != float64(9) || wire["protect_content"] != true || wire["reply_markup"] == nil {
+		if !strings.HasSuffix(request.URL.Path, "/sendMessage") || wire["chat_id"] != float64(-10) || wire["message_thread_id"] != float64(9) || wire["protect_content"] != nil || wire["reply_markup"] == nil {
 			t.Errorf("unsafe wire: %+v", wire)
 		}
 		fmt.Fprint(writer, `{"ok":true,"result":{"message_id":7,"chat":{"id":-10}}}`)
@@ -164,7 +195,7 @@ func TestSupportGatePNGTransport(t *testing.T) {
 			return
 		}
 		defer file.Close()
-		if header.Header.Get("Content-Type") != "image/png" || request.FormValue("chat_id") != "42" || request.FormValue("protect_content") != "true" {
+		if header.Header.Get("Content-Type") != "image/png" || request.FormValue("chat_id") != "42" || request.FormValue("protect_content") != "false" {
 			t.Error("invalid PNG wire")
 		}
 		fmt.Fprint(writer, `{"ok":true,"result":{"message_id":8}}`)

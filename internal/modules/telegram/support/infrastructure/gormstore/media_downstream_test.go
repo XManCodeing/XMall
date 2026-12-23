@@ -599,7 +599,7 @@ func TestDownstreamDurableReplyAndNotes(t *testing.T) {
 	if e = json.Unmarshal([]byte(plain), &envelope); e != nil {
 		t.Fatal(e)
 	}
-	if envelope.Transfer == nil || !envelope.Transfer.ProtectContent || envelope.Transfer.Contents[0].Text != source.Text {
+	if envelope.Transfer == nil || strings.Contains(plain, `"protect_content"`) || envelope.Transfer.Contents[0].Text != source.Text {
 		t.Fatal(envelope)
 	}
 	if _, e = s.CheckDownstream(ctx, 1, envelope, now); e != nil {
