@@ -51,10 +51,11 @@ type Transition struct {
 	State           d.State
 }
 
-// ListFilter 使用 ID 游标分页；Limit 1..100，零值采用 20。
+// ListFilter 的 BotID 为快照中的实例 ID，零值表示不限实例；游标 Limit 1..100，零值采用 20。
 type ListFilter struct {
 	Kind    d.Kind
 	State   d.State
+	BotID   uint
 	AfterID uint
 	Limit   int
 }

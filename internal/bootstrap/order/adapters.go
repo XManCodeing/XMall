@@ -45,6 +45,7 @@ type orderAdminQueryAdapter struct {
 func (a orderAdminQueryAdapter) ListOrdersForAdmin(filter ordertransport.OrderListFilter) ([]orderdomain.Order, int64, error) {
 	query := ordercontract.ListFilter{
 		MembershipItemIDs:       filter.MembershipItemIDs,
+		MembershipBotID:         filter.MembershipBotID,
 		MembershipStateFiltered: filter.MembershipStateFiltered,
 		Page:                    filter.Page,
 		PageSize:                filter.PageSize,

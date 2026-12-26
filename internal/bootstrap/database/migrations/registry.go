@@ -76,7 +76,7 @@ func migrateMembershipRefundRequests(db *gorm.DB) error {
 // schemaVersion tracks schema/data contracts, including explicitly recorded store safety upgrades,
 // not runner implementation changes. For vN: update the current-model baseline when
 // needed AND append the targeted vN step; behavior-only steps must preserve all data.
-const schemaVersion int64 = 49
+const schemaVersion int64 = 50
 const migrationLockName = "dujiao_next_schema_migration"
 const migrationAdvisoryKey int64 = 0x64756a69616f
 
@@ -140,6 +140,7 @@ var schemaSteps = []migrationStep{
 	{version: 47, name: "membership refund retry leases and backoff", run: migrateMembershipRefundRequests},
 	{version: 48, name: "membership proactive idle scan safety", run: migrateAuditSafetyContracts},
 	{version: 49, name: "private membership channel targets", run: migrateMembershipChannelTargets},
+	{version: 50, name: "telegram instance scoped admin reads", run: migrateAuditSafetyContracts},
 }
 
 // migrateMembershipChannelTargets keeps existing targets as groups without inferring kind from chat IDs.

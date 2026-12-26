@@ -202,7 +202,7 @@ func TestSQLiteProductionMigrationFreshAndRepeat(t *testing.T) {
 		Version     int64
 		CompletedAt string
 	}
-	if err := gormdb.DB.Table("schema_migrations").Find(&before).Error; err != nil || len(before) != 1 || before[0].Version != 49 {
+	if err := gormdb.DB.Table("schema_migrations").Find(&before).Error; err != nil || len(before) != 1 || before[0].Version != 50 {
 		t.Fatalf("fresh ledger=%v err=%v", before, err)
 	}
 	gormdb.DB = openDatabase()

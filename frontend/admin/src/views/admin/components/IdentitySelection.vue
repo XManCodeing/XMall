@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { toRef, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import { useIdentitySelection } from '@/composables/useIdentitySelection'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 const props = defineProps<{ draft: { account: string; oldID: string; newID: string; targets: string; verified: boolean }; locked: boolean }>()
 const { t } = useI18n()
 const { keyword, users, orders, targets, userPage, orderPage, userNext, orderNext, busy, error, orderID,
-  canUsers, canOrders, canOrder, load, resetUsers, selectOrder } = useIdentitySelection(toRef(props.draft, 'account'), toRef(props.draft, 'oldID'), toRef(props, 'locked'))
+  canUsers, canOrders, canBots, orderBot, canOrder, load, resetUsers, selectOrder } = useIdentitySelection(toRef(props.draft, 'account'), toRef(props.draft, 'oldID'), toRef(props, 'locked'))
 const selected = computed(() => props.draft.targets.split(/[\s,，]+/).filter(Boolean))
 /** Select a website account without carrying identity approval across users.
  * @param value Selected existing user ID. @returns Nothing.
@@ -44,8 +45,11 @@ function toggle(id: string, checked: boolean) {
       </div>
       <div class="space-y-2">
         <Label for="identity-order">{{ t('telegramRecovery.identity.selectOrder') }}</Label>
-        <Button variant="outline" :disabled="locked || busy || !canOrders || !draft.account" @click="load('orders', 1)">{{ t('admin.common.search') }}</Button>
-        <Select :model-value="orderID" :disabled="locked || busy || !canOrders || !draft.oldID" @update:model-value="value => typeof value === 'string' && selectOrder(value)"><SelectTrigger id="identity-order"><SelectValue :placeholder="t('telegramRecovery.identity.selectOrder')" /></SelectTrigger><SelectContent><SelectItem v-for="order in orders" :key="order.id" :value="order.id" :disabled="!canOrder(order.id)">{{ order.label }} · {{ order.id }}</SelectItem></SelectContent></Select>
+        <div class="flex gap-2">
+          <TelegramBotSelect v-if="canOrders && canBots" v-model="orderBot" inline-label class="min-w-0 flex-1" :disabled="locked || busy || !draft.account" />
+          <Button type="button" variant="outline" class="focus-visible:ring-0" :disabled="locked || busy || !canOrders || !draft.account" @click="load('orders', 1)">{{ t('admin.common.search') }}</Button>
+        </div>
+        <Select :model-value="orderID" :disabled="locked || busy || !canOrders || !draft.oldID" @update:model-value="value => typeof value === 'string' && selectOrder(value)"><SelectTrigger id="identity-order" class="focus:ring-0 focus-visible:bg-muted"><SelectValue :placeholder="t('telegramRecovery.identity.selectOrder')" /></SelectTrigger><SelectContent><SelectItem v-for="order in orders" :key="order.id" :value="order.id" :disabled="!canOrder(order.id)">{{ order.label }} · {{ order.id }}</SelectItem></SelectContent></Select>
         <p v-if="!canOrders" class="text-xs text-muted-foreground">{{ t('telegramRecovery.forbidden') }}</p>
         <p v-else-if="!busy && !orders.length" class="text-xs text-muted-foreground">{{ t('admin.orders.empty') }}</p>
         <div class="flex items-center gap-2"><Button size="sm" variant="ghost" :disabled="locked || busy || !canOrders || orderPage <= 1" @click="load('orders', orderPage - 1)">{{ t('telegramRecovery.previous') }}</Button><span class="text-xs">{{ t('telegramRecovery.page', { page: orderPage }) }}</span><Button size="sm" variant="ghost" :disabled="locked || busy || !canOrders || !orderNext" @click="load('orders', orderPage + 1)">{{ t('telegramRecovery.next') }}</Button></div>

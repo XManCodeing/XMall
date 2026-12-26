@@ -5,7 +5,7 @@ import Broadcasts from './TelegramBotBroadcasts.vue'
 import BroadcastDetail from './TelegramBotBroadcastDetail.vue'
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), detail: vi.fn(), retry: vi.fn(), deliveries: null as any }))
-vi.mock('@/api/admin', () => ({ adminAPI: { getTelegramBroadcasts: mocks.list, getTelegramBroadcast: mocks.detail } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { getTelegramBotInstances: async () => ({ data: { data: { items: [{ id: 19, username: 'shop_bot' }] } } }), getTelegramBroadcasts: mocks.list, getTelegramBroadcast: mocks.detail } }))
 vi.mock('@/stores/auth', () => ({ useAdminAuthStore: () => ({ hasPermission: () => true }) }))
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' } }) }))
 vi.mock('@/utils/notify', () => ({ notifyErrorOnce: vi.fn() }))

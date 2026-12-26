@@ -33,6 +33,7 @@ var (
 // OrderListFilter 管理端订单列表过滤。
 type OrderListFilter struct {
 	MembershipItemIDs       []uint
+	MembershipBotID         uint
 	MembershipStateFiltered bool
 	Page                    int
 	PageSize                int
@@ -163,11 +164,20 @@ func (h *AdminHandler) AdminListOrders(c *gin.Context) {
 	sortBy := strings.TrimSpace(c.Query("sort_by"))
 	sortOrder := strings.TrimSpace(c.Query("sort_order"))
 
-	memberIDs, filtered, ok := h.membershipListConstraint(c)
+	var botID uint
+	if h.detailSnapshots != nil {
+		botID, err = ginutil.OptionalQueryID(c, "bot_instance_id")
+		if err != nil {
+			ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+			return
+		}
+	}
+	memberIDs, filtered, ok := h.membershipListConstraint(c, botID)
 	if !ok {
 		return
 	}
 	orders, total, err := h.orders.ListOrdersForAdmin(OrderListFilter{
+		MembershipBotID:         botID,
 		MembershipItemIDs:       memberIDs,
 		MembershipStateFiltered: filtered,
 		Page:                    page,

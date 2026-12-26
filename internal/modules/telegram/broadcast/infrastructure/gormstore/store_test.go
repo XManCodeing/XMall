@@ -94,6 +94,33 @@ func TestRecoveryFenceRejectsBroadcastWrites(t *testing.T) {
 	}
 }
 
+func TestListBroadcastsFiltersByBotBeforeCountAndPagination(t *testing.T) {
+	repo := setupStoreTest(t)
+	svc := app.NewRuntimeService(repo, nil, nil, nil)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	jobs := []broadcastdomain.Broadcast{
+		{BotID: 7, CreatedAt: now.Add(-3 * time.Hour)},
+		{BotID: 17, CreatedAt: now.Add(-2 * time.Hour)},
+		{BotID: 7, CreatedAt: now.Add(-time.Hour)},
+		{BotID: 0, CreatedAt: now},
+		{BotID: 7, CreatedAt: now, DeletedAt: &now},
+	}
+	for i := range jobs {
+		if err := repo.Create(ctx, &jobs[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, total, err := svc.ListBroadcasts(ctx, app.ListInput{BotID: 7, Page: 2, PageSize: 1})
+	if err != nil || total != 2 || len(rows) != 1 || rows[0].ID != jobs[0].ID {
+		t.Fatalf("filtered page: rows=%+v total=%d err=%v", rows, total, err)
+	}
+	rows, total, err = svc.ListBroadcasts(ctx, app.ListInput{Page: 1, PageSize: 5})
+	if err != nil || total != 4 || len(rows) != 4 || rows[0].ID != jobs[3].ID {
+		t.Fatalf("unfiltered page must include legacy jobs: rows=%+v total=%d err=%v", rows, total, err)
+	}
+}
+
 func TestStoreListPagination(t *testing.T) {
 	repo := setupStoreTest(t)
 	now := time.Now().UTC().Truncate(time.Second)

@@ -70,6 +70,7 @@ type AdminOrderGroupState struct {
 
 // AdminOrderStateFilter requires every non-empty dimension to match one item/group.
 type AdminOrderStateFilter struct {
+	BotID         uint // 与状态组合时，限定同一购买目标所属的历史实例。
 	Rights        string
 	MemberRemoval string
 	InviteCleanup string

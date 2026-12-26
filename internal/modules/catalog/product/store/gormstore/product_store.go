@@ -106,6 +106,12 @@ func (r *ProductStore) List(filter productcontract.ListFilter) ([]productdomain.
 	query := r.db.Model(&productdomain.Product{}).Where("products.deleted_at IS NULL")
 	if filter.OnlyMembership {
 		query = query.Where("EXISTS (SELECT 1 FROM telegram_membership_product_configs mc WHERE mc.product_id = products.id)")
+		if filter.MembershipBotID != 0 {
+			// 一个商品可绑定多个群或频道，避免 JOIN 外层造成重复行和错误总数。
+			query = query.Where(`EXISTS (SELECT 1 FROM telegram_membership_product_targets mt
+				JOIN telegram_group_targets gt ON gt.id = mt.target_id
+				WHERE mt.product_id = products.id AND gt.bot_instance_id = ?)`, filter.MembershipBotID)
+		}
 	}
 	// 在 Count 和分页之前划分后台商品类型，禁用配置也仍属于会员群商品。
 	if filter.ExcludeMembership {

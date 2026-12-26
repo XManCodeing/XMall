@@ -4280,6 +4280,7 @@ const messages = {
         },
       },
       instances: {
+        searchPlaceholder: '实例 ID / 机器人用户名 / Telegram ID',
         title: '机器人实例管理', subtitle: '管理内部运行实例；启停独立于内容设置。', create: '添加实例', reload: '重新加载', bot: 'Bot', token: 'Bot Token', tokenSet: '已设置', tokenMissing: '未设置', state: '状态', version: '已应用 / 目标版本', backlog: '待发送 / 结果未知', actions: '操作', start: '启动', stop: '停止', rotate: '更换 Token', test: '测试连接', deliveries: '投递记录', empty: '暂无数据', loading: '加载中…', failed: '操作失败，请重试', conflict: '配置已被其他操作修改，请重新加载后再保存。当前草稿已保留。', success: '操作成功', forbidden: '无权查看实例', attempts: '尝试次数', error: '错误', previous: '上一页', next: '下一页',
         testing: '测试中…', testSuccess: '连接成功：{bot}，Telegram API 可正常访问。', testWebhook: '已配置 Webhook，启用轮询前需先清除。', testFailed: '连接测试失败：{bot}。请检查 Bot Token 和服务器网络后重试。',
         desiredState: '期望状态', actualState: '实际状态', desiredRunning: '运行', desiredStopped: '停止',
@@ -8794,6 +8795,7 @@ const messages = {
         },
       },
       instances: {
+        searchPlaceholder: '實例 ID / 機器人使用者名稱 / Telegram ID',
         title: '機器人實例管理', subtitle: '管理內部執行實例；啟停獨立於內容設定。', create: '新增實例', reload: '重新載入', bot: 'Bot', token: 'Bot Token', tokenSet: '已設定', tokenMissing: '未設定', state: '狀態', version: '已套用 / 目標版本', backlog: '待傳送 / 結果未知', actions: '操作', start: '啟動', stop: '停止', rotate: '更換 Token', test: '測試連線', deliveries: '投遞記錄', empty: '暫無資料', loading: '載入中…', failed: '操作失敗，請重試', conflict: '設定已被其他操作修改，請重新載入後再儲存。目前草稿已保留。', success: '操作成功', forbidden: '無權查看實例', attempts: '嘗試次數', error: '錯誤', previous: '上一頁', next: '下一頁',
         testing: '測試中…', testSuccess: '連線成功：{bot}，可正常存取 Telegram API。', testWebhook: '已設定 Webhook，啟用輪詢前需先清除。', testFailed: '連線測試失敗：{bot}。請檢查 Bot Token 與伺服器網路後再試。',
         desiredState: '期望狀態', actualState: '實際狀態', desiredRunning: '執行', desiredStopped: '停止',
@@ -13308,6 +13310,7 @@ const messages = {
         },
       },
       instances: {
+        searchPlaceholder: 'Instance ID / bot username / Telegram ID',
         title: 'Bot instance management', subtitle: 'Manage internal runtime instances. Start/stop is independent of content settings.', create: 'Add instance', reload: 'Reload', bot: 'Bot', token: 'Bot Token', tokenSet: 'Configured', tokenMissing: 'Not configured', state: 'State', version: 'Applied / target version', backlog: 'Pending / unknown', actions: 'Actions', start: 'Start', stop: 'Stop', rotate: 'Replace Token', test: 'Test connection', deliveries: 'Deliveries', empty: 'No data', loading: 'Loading…', failed: 'Operation failed. Please retry.', conflict: 'Configuration changed elsewhere. Reload before saving again. Your current draft is preserved.', success: 'Operation successful', forbidden: 'You cannot view instances', attempts: 'Attempts', error: 'Error', previous: 'Previous', next: 'Next',
         testing: 'Testing…', testSuccess: 'Connected to {bot}. Telegram API is reachable.', testWebhook: 'A webhook is configured. Remove it before enabling polling.', testFailed: 'Connection test failed for {bot}. Check the Bot Token and server network, then retry.',
         desiredState: 'Desired state', actualState: 'Actual state', desiredRunning: 'Run', desiredStopped: 'Stop',

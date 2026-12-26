@@ -78,13 +78,56 @@ type deliveryServiceStub struct {
 	AdminService
 	id, delivery uint
 	page, size   int
+	listInput    app.ListInput
 	err          error
 	ctx          context.Context
 }
 
-func (s *deliveryServiceStub) ListBroadcasts(ctx context.Context, _ app.ListInput) ([]domain.Broadcast, int64, error) {
-	s.ctx = ctx
+func (s *deliveryServiceStub) ListBroadcasts(ctx context.Context, input app.ListInput) ([]domain.Broadcast, int64, error) {
+	s.ctx, s.listInput = ctx, input
 	return nil, 0, ctx.Err()
+}
+
+func TestListBroadcastsOptionalBotID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		query string
+		botID uint
+		code  int
+	}{
+		{"", 0, 0},
+		{"&bot_id=17", 17, 0},
+		{"&bot_id=", 0, response.CodeBadRequest},
+		{"&bot_id=0", 0, response.CodeBadRequest},
+		{"&bot_id=-1", 0, response.CodeBadRequest},
+		{"&bot_id=0x11", 0, response.CodeBadRequest},
+		{"&bot_id=1.5", 0, response.CodeBadRequest},
+		{"&bot_id=%2017", 0, response.CodeBadRequest},
+		{"&bot_id=4294967296", 4294967296, 0},
+		{"&bot_id=18446744073709551616", 0, response.CodeBadRequest},
+		{"&bot_id=17&bot_id=18", 0, response.CodeBadRequest},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			s := &deliveryServiceStub{}
+			r := gin.New()
+			RegisterAdminRoutes(r.Group("/api/v1/admin"), NewAdminHandler(s))
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/admin/telegram-bot/broadcasts?page=2&page_size=5"+tc.query, nil))
+			var body struct {
+				StatusCode int `json:"status_code"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.StatusCode != tc.code {
+				t.Fatalf("unexpected response: %s, err=%v", w.Body, err)
+			}
+			if tc.code != 0 {
+				if s.ctx != nil {
+					t.Fatal("invalid filter reached service")
+				}
+			} else if s.listInput != (app.ListInput{Page: 2, PageSize: 5, BotID: tc.botID}) {
+				t.Fatalf("unexpected list input: %+v", s.listInput)
+			}
+		})
+	}
 }
 func (s *deliveryServiceStub) GetBroadcast(ctx context.Context, id uint) (*app.BroadcastDetail, error) {
 	s.ctx = ctx

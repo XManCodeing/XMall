@@ -3,6 +3,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import { membershipStatusVariant } from '@/utils/membershipStatus'
 import { onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
+import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import TelegramIdentityMigration from './components/TelegramIdentityMigration.vue'
 import RecoverySupportReview from '@/components/telegram/RecoverySupportReview.vue'
 import RecoveryBotRoutesEditor from '@/components/telegram/RecoveryBotRoutesEditor.vue'
@@ -20,10 +21,15 @@ import { formatDate } from '@/utils/format'
 
 const { t, te } = useI18n()
 const { botRoutes, can, canList, canCreate, canGroups, canBotCreate, canBots, draftKind, sourceBotID, destinationBotID, bots, botsLoading, botsError, refreshBots, items, loading, error, success, page, pageSize, total, totalPage, load, changePageSize,
+  taskBot, taskKind, taskState, searchTasks, resetTasks, botOptions,
   detail, detailOpen, detailLoading, detailError, show, steps, stepsLoading, stepsError, stepsPage, stepsPageSize, stepsTotal, stepsTotalPage, loadSteps, changeStepsPageSize,
-  editorOpen, groupPurpose, changeGroupPurpose, saving, formError, conflict, groups, groupsLoading, groupsError, groupsPage, groupsTotal, loadGroups,
+  editorOpen, groupPurpose, groupBot, changeGroupBot, changeGroupPurpose, saving, formError, conflict, groups, groupsLoading, groupsError, groupsPage, groupsTotal, loadGroups,
   targetID, chatID, reason, selected, valid, openEditor, submit, canCancel, askCancel, cancelPending, cancelling, cancelError, cancel,
   executionPending, executing, executionError, executionAcknowledged, executionSuccess, refreshingProgress, canExecute, askExecute, execute, refreshProgress } = useTelegramRecovery()
+const taskFilters = {
+  kind: ['group_replace', 'bot_replace', 'identity_transfer'],
+  state: ['awaiting_confirmation', 'fencing', 'switching', 'recovering', 'needs_review', 'partial_failed', 'completed', 'cancelled'],
+}
 const endpointFields = ['target_id', 'bot_id', 'chat_id', 'account_id', 'telegram_id'] as const
 const versionFields = ['config', 'route', 'generation', 'binding', 'entitlement'] as const
 const scopeFields = ['target_ids', 'chat_ids', 'bot_ids', 'account_ids', 'telegram_ids'] as const
@@ -39,9 +45,28 @@ onMounted(() => { void load() })
   <div class="space-y-6">
     <div class="flex items-center justify-between gap-3">
       <h2 data-guide="recovery-hint" class="text-2xl font-bold tracking-tight">{{ t('telegramRecovery.title') }}</h2>
-      <div data-guide="recovery-actions" class="flex gap-2"><Button variant="outline" :disabled="loading || !canList" @click="load(1)">{{ t('telegramRecovery.refresh') }}</Button><TelegramIdentityMigration /><Button v-if="canBotCreate" variant="outline" :disabled="saving" @click="openEditor('bot')">{{ t('telegramRecovery.createBot') }}</Button><Button v-if="canCreate" :disabled="saving" @click="openEditor('group')">{{ t('telegramRecovery.create') }}</Button></div>
+      <div data-guide="recovery-actions" class="flex gap-2"><TelegramIdentityMigration /><Button v-if="canBotCreate" variant="outline" :disabled="saving" @click="openEditor('bot')">{{ t('telegramRecovery.createBot') }}</Button><Button v-if="canCreate" :disabled="saving" @click="openEditor('group')">{{ t('telegramRecovery.create') }}</Button></div>
     </div>
     <p v-if="!canList" class="text-muted-foreground">{{ t('telegramRecovery.forbidden') }}</p>
+    <div v-if="canList" data-guide="recovery-filter" class="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+      <TelegramBotSelect v-if="canBots" v-model="taskBot" class="w-56" inline-label :source="botOptions" :disabled="loading" />
+      <Select v-model="taskKind" :disabled="loading">
+        <SelectTrigger class="w-48 focus:ring-0 focus-visible:bg-muted" :aria-label="t('telegramRecovery.kind')"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{{ t('telegramRecovery.kind') }} · {{ t('telegramBot.groups.all') }}</SelectItem>
+          <SelectItem v-for="kind in taskFilters.kind" :key="kind" :value="kind">{{ label(kind) }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <Select v-model="taskState" :disabled="loading">
+        <SelectTrigger class="w-56 focus:ring-0 focus-visible:bg-muted" :aria-label="t('telegramRecovery.state')"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{{ t('telegramRecovery.state') }} · {{ t('telegramBot.groups.all') }}</SelectItem>
+          <SelectItem v-for="state in taskFilters.state" :key="state" :value="state">{{ label(state) }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading" @click="searchTasks">{{ t('admin.common.search') }}</Button>
+      <Button variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading" @click="resetTasks">{{ t('admin.common.reset') }}</Button>
+    </div>
     <p v-if="loading" role="status">{{ t('telegramRecovery.loading') }}</p><p v-if="success" role="status" class="text-sm">{{ success }}</p>
     <div v-if="canList" data-guide="recovery-list" class="rounded-xl border border-border bg-card">
       <Table>
@@ -88,7 +113,13 @@ onMounted(() => { void load() })
           <RecoveryBotRoutesEditor :model="botRoutes" :source="sourceBotID" :allowed="canGroups" :disabled="saving || conflict || !canBotCreate" />
         </template>
         <template v-else>
-        <div class="space-y-2"><Label for="recovery-purpose">{{ t('telegramRecovery.purpose') }}</Label><Select :model-value="groupPurpose" :disabled="saving || !canCreate || !canGroups" @update:model-value="value => changeGroupPurpose(String(value))"><SelectTrigger id="recovery-purpose"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="membership">{{ t('telegramRecovery.membershipPurpose') }}</SelectItem><SelectItem value="support">{{ t('telegramRecovery.supportPurpose') }}</SelectItem></SelectContent></Select></div>
+        <div class="grid gap-4" :class="{ 'grid-cols-2': canGroups && canBots }">
+          <div class="space-y-2"><Label for="recovery-purpose">{{ t('telegramRecovery.purpose') }}</Label><Select :model-value="groupPurpose" :disabled="saving || !canCreate || !canGroups" @update:model-value="value => changeGroupPurpose(String(value))"><SelectTrigger id="recovery-purpose" class="focus:ring-0 focus-visible:bg-muted"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="membership">{{ t('telegramRecovery.membershipPurpose') }}</SelectItem><SelectItem value="support">{{ t('telegramRecovery.supportPurpose') }}</SelectItem></SelectContent></Select></div>
+          <div v-if="canGroups && canBots" class="min-w-0 space-y-2">
+            <Label for="recovery-group-bot">{{ t('telegramBot.groups.instance') }}</Label>
+            <TelegramBotSelect id="recovery-group-bot" :model-value="groupBot" :source="botOptions" :disabled="saving || !canCreate" @update:model-value="changeGroupBot" />
+          </div>
+        </div>
         <div class="space-y-2"><Label for="recovery-source">{{ t('telegramRecovery.source') }}</Label><Select v-model="targetID" :disabled="saving || groupsLoading || !canGroups || conflict"><SelectTrigger id="recovery-source"><SelectValue :placeholder="t('telegramRecovery.source')" /></SelectTrigger><SelectContent><SelectItem v-for="group in groups" :key="group.id" :value="String(group.id)">{{ group.name }} · {{ group.telegram_chat_id }}</SelectItem></SelectContent></Select>
           <p v-if="canGroups && !groupsLoading && !groups.length" class="text-sm text-muted-foreground">{{ t('telegramRecovery.sourceEmpty') }}</p>
           <div class="flex items-center gap-2"><Button type="button" size="sm" variant="outline" :disabled="saving || groupsLoading || !canGroups" @click="loadGroups(groupsPage)">{{ t('telegramRecovery.refreshSource') }}</Button><Button type="button" size="sm" variant="ghost" :disabled="saving || groupsLoading || groupsPage <= 1" @click="loadGroups(groupsPage - 1)">{{ t('telegramRecovery.previous') }}</Button><span class="text-xs text-muted-foreground">{{ t('telegramRecovery.page', { page: groupsPage }) }}</span><Button type="button" size="sm" variant="ghost" :disabled="saving || groupsLoading || groupsPage * 20 >= groupsTotal" @click="loadGroups(groupsPage + 1)">{{ t('telegramRecovery.next') }}</Button></div>

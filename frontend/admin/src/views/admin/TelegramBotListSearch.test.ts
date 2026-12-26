@@ -23,7 +23,20 @@ function mount(component: typeof Broadcasts | typeof Status) {
   return (app.mount(root).$ as unknown as { setupState: any }).setupState
 }
 afterEach(() => { app?.unmount(); root?.remove(); vi.resetAllMocks(); mocks.allowed = true })
-describe('Telegram unfiltered list searches', () => {
+describe('Telegram list searches', () => {
+  it('matches exact instance or Telegram IDs and partial usernames with or without @', async () => {
+    mocks.bots.mockResolvedValue({ data: { data: { items: [
+      { id: 7, username: 'Shop_bot', telegram_id: 1234 }, { id: 17, username: 'other_bot', telegram_id: 5678 },
+    ] } } })
+    const state = mount(Status); await flush()
+    for (const keyword of ['7', '@SHOP', 'shop', '1234']) {
+      state.keyword = keyword; state.searchInstances(); await flush()
+      expect(root.querySelectorAll('tbody tr')).toHaveLength(1)
+      expect(root.querySelector('tbody td')?.textContent).toContain('@Shop_bot · telegramBot.groups.instance 7')
+    }
+    state.searchInstances(true); await flush()
+    expect(root.querySelectorAll('tbody tr')).toHaveLength(2)
+  })
   it('aligns bot headers and row actions with the existing product table', async () => {
     mocks.bots.mockResolvedValue({ data: { data: { items: [
       { id: 7, username: 'style_bot', enabled: true, token_set: true, version: 1, applied_version: 1 },
@@ -40,7 +53,8 @@ describe('Telegram unfiltered list searches', () => {
     expect(buttons[0]?.className).toContain('bg-destructive')
     for (const button of buttons.slice(1)) expect(button.className).toContain('border-input')
   })
-  it('searches broadcasts from page one on repeated clicks, without a reset', async () => {
+  it('keeps the submitted instance across paging and polling until reset', async () => {
+    mocks.bots.mockResolvedValue({ data: { data: { items: [{ id: 19, username: 'shop_bot' }] } } })
     mocks.broadcasts.mockImplementation(async ({ page }: { page: number }) => ({
       data: { data: [], pagination: { page, page_size: 20, total: 40, total_page: 2 } },
     }))
@@ -48,12 +62,18 @@ describe('Telegram unfiltered list searches', () => {
     await state.fetchBroadcasts(2); await flush()
     expect(state.pagination.page).toBe(2)
     const search = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'admin.common.search')!
+    state.botFilter = '19'
     search.click(); await flush(); search.click(); await flush()
     expect(mocks.broadcasts.mock.calls.slice(-2)).toEqual([
-      [{ page: 1, page_size: 20 }], [{ page: 1, page_size: 20 }],
+      [{ page: 1, page_size: 20, bot_id: '19' }], [{ page: 1, page_size: 20, bot_id: '19' }],
     ])
+    state.botFilter = ''
+    await state.fetchBroadcasts(2, { silent: true })
+    expect(mocks.broadcasts).toHaveBeenLastCalledWith({ page: 2, page_size: 20, bot_id: '19' })
+    const reset = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'admin.common.reset')!
+    reset.click(); await flush()
     expect(state.pagination.page).toBe(1)
-    expect(root.textContent).not.toContain('admin.common.reset')
+    expect(mocks.broadcasts).toHaveBeenLastCalledWith({ page: 1, page_size: 20 })
     expect(root.textContent).not.toContain('telegramBot.instances.reload')
   })
   it('searches the current bot delivery scope from page one and retains read guards', async () => {

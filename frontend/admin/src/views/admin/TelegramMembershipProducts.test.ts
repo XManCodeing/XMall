@@ -4,7 +4,8 @@ import { createI18n } from 'vue-i18n'
 import TelegramMembershipProducts from './TelegramMembershipProducts.vue'
 import i18n from '@/i18n'
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), share: vi.fn(), setActive: vi.fn(), remove: vi.fn(), confirm: vi.fn(), permission: vi.fn(), copy: vi.fn(), success: vi.fn(), failure: vi.fn() }))
+const mocks = vi.hoisted(() => ({ bots: vi.fn(), list: vi.fn(), share: vi.fn(), setActive: vi.fn(), remove: vi.fn(), confirm: vi.fn(), permission: vi.fn(), copy: vi.fn(), success: vi.fn(), failure: vi.fn() }))
+vi.mock('@/api/admin', () => ({ adminAPI: { getTelegramBotInstances: mocks.bots } }))
 vi.mock('@/utils/clipboard', () => ({ copyText: mocks.copy }))
 vi.mock('@/utils/notify', () => ({ notifySuccess: mocks.success, notifyErrorOnce: mocks.failure }))
 vi.mock('@/api/telegramMembership', () => ({
@@ -38,8 +39,9 @@ async function mount() {
   app = createApp(TelegramMembershipProducts)
   app.use(createI18n({ legacy: false, locale: 'zh-CN', missingWarn: false, fallbackWarn: false,
     messages: { 'zh-CN': i18n.global.getLocaleMessage('zh-CN') } }))
-  app.mount(root)
+  const state = (app.mount(root).$ as unknown as { setupState: any }).setupState
   await settle()
+  return state
 }
 /** @param label Exact button label. @returns Matching button if authorized and rendered. */
 function button(label: string) { return Array.from(root.querySelectorAll('button')).find(element => element.textContent?.trim() === label) }
@@ -48,6 +50,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('ResizeObserver', class { observe = vi.fn(); unobserve = vi.fn(); disconnect = vi.fn() })
   mocks.permission.mockReturnValue(true)
+  mocks.bots.mockResolvedValue({ data: { data: { items: [{ id: 19, username: 'shop_bot' }] } } })
   mocks.list.mockResolvedValue(response())
   mocks.setActive.mockResolvedValue({ data: { status_code: 0, msg: 'success' } })
   mocks.remove.mockResolvedValue({ data: { status_code: 0, msg: 'success' } })
@@ -60,6 +63,8 @@ describe('membership product share links', () => {
     mocks.permission.mockImplementation((key: string) => key === 'GET:/admin/telegram-bot/membership/products')
     mocks.list.mockResolvedValue(response([product(true)]))
     await mount()
+    expect(mocks.bots).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-guide="products-filter"] [role="combobox"]')).toBeNull()
     expect(Array.from(root.querySelectorAll('th')).map(cell => cell.textContent)).toContain('分享')
     const share = root.querySelector<HTMLButtonElement>('[data-product-share]')!
     expect(share.querySelector('svg')).not.toBeNull()
@@ -209,14 +214,17 @@ describe('membership product share links', () => {
 })
 
 describe('membership product list response contract', () => {
-  it('searches and resets on page one without a standalone refresh button', async () => {
-    await mount()
+  it('combines instance and product searches, pages with submitted filters, and resets both', async () => {
+    const state = await mount()
+    expect(root.querySelector('[data-guide="products-filter"] [role="combobox"]')?.getAttribute('aria-label')).toBe('实例 ID')
+    state.botFilter = '19'
     const input = root.querySelector<HTMLInputElement>('#membership-products-search')!
     input.value = 'vip'; input.dispatchEvent(new Event('input', { bubbles: true })); await settle()
     expect(mocks.list).toHaveBeenCalledTimes(1)
     button('搜索')!.click(); await settle()
-    expect(mocks.list).toHaveBeenLastCalledWith({ page: 1, page_size: 10, search: 'vip' })
-    button('搜索')!.click(); await settle()
+    expect(mocks.list).toHaveBeenLastCalledWith({ page: 1, page_size: 10, search: 'vip', bot_instance_id: '19' })
+    await state.fetchProducts(2)
+    expect(mocks.list).toHaveBeenLastCalledWith({ page: 2, page_size: 10, search: 'vip', bot_instance_id: '19' })
     expect(mocks.list).toHaveBeenCalledTimes(3)
     button('重置')!.click(); await settle()
     expect(input.value).toBe('')

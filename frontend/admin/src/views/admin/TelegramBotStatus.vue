@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import { botState, botStateVariant, useTelegramBotInstances, type BotInstance } from '@/composables/useTelegramBotInstances'
@@ -13,6 +13,21 @@ import { formatDate } from '@/utils/format'
 
 const { t, te } = useI18n()
 const { instances, loading, busy, testingId, refreshError, now, canList, canCreate, can, refresh, startPolling, create, patch, test } = useTelegramBotInstances()
+const keyword = ref(''), appliedKeyword = ref('')
+// 实例接口每次返回完整列表，轮询更新后继续应用已提交的查询。
+const visibleInstances = computed(() => {
+  const query = appliedKeyword.value
+  if (!query) return instances.value
+  if (/^\d+$/.test(query)) return instances.value.filter(item => String(item.id) === query || String(item.telegram_id) === query)
+  const username = query.replace(/^@/, '').toLowerCase()
+  return instances.value.filter(item => item.username?.toLowerCase().includes(username))
+})
+function searchInstances(reset = false) {
+  if (busy.value || loading.value || !canList.value) return
+  if (reset) keyword.value = ''
+  appliedKeyword.value = keyword.value.trim()
+  void refresh()
+}
 const dialog = ref(false)
 const editing = ref<BotInstance | null>(null)
 const token = ref('')
@@ -51,10 +66,12 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
   <div class="space-y-6">
     <div class="flex items-center justify-between gap-3">
       <div><h2 class="text-2xl font-bold tracking-tight">{{ t('telegramBot.instances.title') }}</h2><p class="text-muted-foreground">{{ t('telegramBot.instances.subtitle') }}</p></div>
-      <div class="flex gap-2">
-        <Button variant="outline" :disabled="loading || busy || !canList" @click="refresh">{{ t('admin.common.search') }}</Button>
-        <Button v-if="canCreate" :disabled="busy" @click="open(null)">{{ t('telegramBot.instances.create') }}</Button>
-      </div>
+      <Button v-if="canCreate" :disabled="busy" @click="open(null)">{{ t('telegramBot.instances.create') }}</Button>
+    </div>
+    <div v-if="canList" class="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4 shadow-sm">
+      <Input v-model="keyword" class="w-96 focus-visible:ring-0 focus-visible:bg-muted" :placeholder="t('telegramBot.instances.searchPlaceholder')" :aria-label="t('telegramBot.instances.searchPlaceholder')" @keydown.enter="searchInstances()" />
+      <Button variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading || busy" @click="searchInstances()">{{ t('admin.common.search') }}</Button>
+      <Button variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading || busy" @click="searchInstances(true)">{{ t('admin.common.reset') }}</Button>
     </div>
     <p v-if="!canList" class="text-muted-foreground">{{ t('telegramBot.instances.forbidden') }}</p>
     <p v-if="loading" role="status" class="text-muted-foreground">{{ t('telegramBot.instances.loading') }}</p>
@@ -64,8 +81,8 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
           <TableHead class="px-6 py-3">{{ t('telegramBot.instances.bot') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.token') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.desiredState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.actualState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.version') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.status.lastSeenAt') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.backlog') }}</TableHead><TableHead class="px-6 py-3 text-right">{{ t('telegramBot.instances.actions') }}</TableHead>
         </TableRow></TableHeader>
         <TableBody class="divide-y divide-border">
-          <TableRow v-for="item in instances" :key="item.id" class="hover:bg-muted/30">
-            <TableCell class="px-6 py-4"><p class="font-medium">{{ item.username ? `@${item.username}` : item.telegram_id }}</p><p v-if="item.last_error" class="max-w-64 break-words text-xs text-destructive">{{ item.last_error }}</p></TableCell>
+          <TableRow v-for="item in visibleInstances" :key="item.id" class="hover:bg-muted/30">
+            <TableCell class="px-6 py-4"><p class="whitespace-nowrap font-medium">{{ item.username ? `@${item.username.replace(/^@/, '')}` : item.telegram_id }} <span class="text-xs font-normal text-muted-foreground">· {{ t('telegramBot.groups.instance') }} {{ item.id }}</span></p><p v-if="item.last_error" class="max-w-64 break-words text-xs text-destructive">{{ item.last_error }}</p></TableCell>
             <TableCell class="px-6 py-4">{{ t(item.token_set ? 'telegramBot.instances.tokenSet' : 'telegramBot.instances.tokenMissing') }}</TableCell>
             <TableCell class="px-6 py-4">{{ t(item.enabled ? 'telegramBot.instances.desiredRunning' : 'telegramBot.instances.desiredStopped') }}</TableCell>
             <TableCell class="px-6 py-4"><Badge :variant="botStateVariant(item, now)" class="rounded-full whitespace-nowrap"><span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />{{ stateLabel(botState(item, now)) }}</Badge></TableCell>
@@ -79,7 +96,7 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
               <Button v-if="can('GET', item.id, '/deliveries')" size="sm" variant="outline" @click="loadDeliveries(item)" :title="t('telegramBot.instances.deliveries')" :aria-label="t('telegramBot.instances.deliveries')">{{ t('tableAction.deliveries') }}</Button>
             </div></TableCell>
           </TableRow>
-          <TableRow v-if="!instances.length && !loading && !refreshError"><TableCell :colspan="8" class="px-6 py-8 text-center text-muted-foreground">{{ t('telegramBot.instances.empty') }}</TableCell></TableRow>
+          <TableRow v-if="!visibleInstances.length && !loading && !refreshError"><TableCell :colspan="8" class="px-6 py-8 text-center text-muted-foreground">{{ t('telegramBot.instances.empty') }}</TableCell></TableRow>
         </TableBody>
       </Table>
     </div>

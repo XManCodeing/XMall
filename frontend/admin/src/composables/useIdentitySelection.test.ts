@@ -36,6 +36,19 @@ describe('identity selection existing API reuse', () => {
     expect(state.orders.value).toEqual([{ id: '11', label: 'test' }])
     await state.selectOrder('11'); expect(mocks.order).toHaveBeenCalledWith(11); expect(state.targets.value).toEqual(['9'])
   })
+  it('filters the account order query and only offers matching snapshot targets', async () => {
+    const { state, oldID } = mount()
+    state.orderBot.value = '19'
+    await state.load('orders', 2)
+    expect(mocks.orders).toHaveBeenLastCalledWith({ user_id: '7', page: 2, page_size: 20, bot_instance_id: '19' })
+    mocks.order.mockResolvedValueOnce({ data: { data: { id: 11, user_id: 7, items: [{
+      membership_snapshot: { account_id: 7, targets: [{ target_id: 9, bot_instance_id: 19 }, { target_id: 10, bot_instance_id: 9 }] },
+      membership_ledger: { state: 'recorded', effective: [9, 10].map(target_id => ({ target_id, beneficiary_telegram_id: oldID.value })) },
+    }] } } })
+    await state.selectOrder('11'); expect(state.targets.value).toEqual(['9'])
+    state.orderBot.value = ''
+    expect(state.targets.value).toEqual([]); expect(state.orders.value).toEqual([]); expect(state.orderID.value).toBe('')
+  })
   it('checks each exact read permission and never reads arbitrary detail IDs', async () => {
     const { state } = mount(key => key === 'GET:/admin/telegram-bot/membership/orders')
     await state.load('users'); await state.load('orders'); await state.selectOrder('11'); await state.selectOrder('99')

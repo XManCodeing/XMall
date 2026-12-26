@@ -238,6 +238,12 @@ func TestAdminProductListsSeparateMembership(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := db.Create(&gd.Target{ID: 3, Name: "channel", TargetKind: "channel", Purpose: "membership", BotInstanceID: 19, TelegramChatID: -1003, OccupancySlot: "chat:3"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]d.ProductTarget{{ProductID: 3, TargetID: 1}, {ProductID: 3, TargetID: 2}, {ProductID: 4, TargetID: 3}}).Error; err != nil {
+		t.Fatal(err)
+	}
 	repo := products.NewProductStore(db)
 	handler := producthttp.NewAdminProductHandler(services.Read, services.Write, services.Admin, nil, nil, nil).WithMembership(ms.New(db), repo)
 	gin.SetMode(gin.TestMode)
@@ -259,6 +265,11 @@ func TestAdminProductListsSeparateMembership(t *testing.T) {
 		{"/telegram-bot/membership/products", 2, 2, true},
 		{"/telegram-bot/membership/products?search=scope-1", 0, 0, true},
 		{"/telegram-bot/membership/products?is_active=0", 1, 1, true},
+		{"/telegram-bot/membership/products?bot_instance_id=9&page_size=1", 1, 1, true},
+		{"/telegram-bot/membership/products?bot_instance_id=9&page_size=1&page=2", 1, 0, true},
+		{"/telegram-bot/membership/products?bot_instance_id=19&search=scope-4", 1, 1, true},
+		{"/telegram-bot/membership/products?bot_instance_id=19&search=scope-3", 0, 0, true},
+		{"/telegram-bot/membership/products?bot_instance_id=1", 0, 0, true},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			response := httptest.NewRecorder()

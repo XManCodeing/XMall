@@ -3,6 +3,7 @@ import { createApp, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import TelegramMembershipOrders from './TelegramMembershipOrders.vue'
 import { telegramMembershipMessages } from '@/i18n/telegramMembership'
+import i18n from '@/i18n'
 const mocks = vi.hoisted(() => ({ copy: vi.fn(), success: vi.fn(), failure: vi.fn(), list: vi.fn(), detail: vi.fn(), payments: vi.fn(), refreshAttention: vi.fn().mockResolvedValue(undefined), attention: null as any, auth: null as any }))
 vi.mock('@/composables/useMembershipAttention', () => ({ useMembershipAttention: () => ({
   states: mocks.attention || reactive({ tasks: { count: 0, loading: false, error: false }, reviews: { count: 0, loading: false, error: false }, lifecycle: { count: 0, loading: false, error: false } }),
@@ -20,18 +21,20 @@ vi.mock('@/stores/auth', () => ({ useAdminAuthStore: () => mocks.auth }))
 let app: App, root: HTMLDivElement
 /** Drain DOM and API updates. */
 async function flush() { for (let turn = 0; turn < 8; turn++) { await Promise.resolve(); await nextTick() } }
-afterEach(() => { app?.unmount(); root?.remove(); document.documentElement.classList.remove('dark'); vi.clearAllMocks(); mocks.attention = null })
+afterEach(() => { app?.unmount(); root?.remove(); document.documentElement.classList.remove('dark'); vi.unstubAllGlobals(); vi.clearAllMocks(); mocks.attention = null })
 describe('membership order component', () => {
   it('sends all evidence filters to server pagination and ignores late responses after a filter change', async () => {
-    mocks.auth = reactive({ token: 'first', isSuper: false, permissions: [], hasPermission: (permission: string) => permission.endsWith('/orders') })
+    mocks.auth = reactive({ token: 'first', isSuper: false, permissions: [], hasPermission: (permission: string) => permission.endsWith('/orders') || permission.endsWith('/instances') })
     mocks.list.mockResolvedValue({ data: { data: [], pagination: { page: 1, page_size: 20, total: 80, total_page: 4 } } })
     root = document.createElement('div'); document.body.append(root); app = createApp(TelegramMembershipOrders)
     app.use(createI18n({ legacy: false, locale: 'zh-CN', missingWarn: false, fallbackWarn: false, messages: {} }))
     const state = (app.mount(root).$ as unknown as { setupState: any }).setupState
     await flush()
+    const bot = root.querySelector<HTMLSelectElement>('[data-guide="orders-filter"] select')!
+    bot.value = '19'; bot.dispatchEvent(new Event('change'))
     state.evidenceFilters = { rights: 'pending', member_removal: 'failed', invite_cleanup: 'none' }
     await state.searchOrders(); await state.fetchOrders(3)
-    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3, rights: 'pending', member_removal: 'failed', invite_cleanup: 'none' }))
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 3, bot_instance_id: '19', rights: 'pending', member_removal: 'failed', invite_cleanup: 'none' }))
     expect(root.querySelectorAll('[role="combobox"][aria-label^="membershipOrderState."]')).toHaveLength(3)
     let resolve!: (value: unknown) => void
     mocks.list.mockReturnValueOnce(new Promise(accept => { resolve = accept }))
@@ -41,7 +44,8 @@ describe('membership order component', () => {
     expect(state.orders).toEqual([]); expect(state.pagination.page).toBe(1)
     await state.resetFilters()
     expect(state.evidenceFilters).toEqual({ rights: 'all', member_removal: 'all', invite_cleanup: 'all' })
-    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, rights: undefined, member_removal: undefined, invite_cleanup: undefined }))
+    expect(mocks.list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, bot_instance_id: undefined, rights: undefined, member_removal: undefined, invite_cleanup: undefined }))
+    expect(bot.value).toBe('')
   })
   it('truncates each user line and exposes full registered and guest identities on hover', async () => {
     mocks.auth = reactive({ token: 'first', isSuper: false, permissions: [], hasPermission: (permission: string) => permission.endsWith('/orders') })
@@ -113,6 +117,43 @@ describe('membership order component', () => {
     state.orders[0].membership_groups = []
     await flush()
     expect(root.querySelectorAll('tbody tr:first-child td')[5]?.textContent?.trim()).toBe('')
+  })
+  it('keeps each multi-target status in one existing badge and moves target details into the tooltip', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    mocks.auth = reactive({ token: 'first', isSuper: false, permissions: [], hasPermission: (permission: string) => permission.endsWith('/orders') })
+    const groups = Array.from({ length: 5 }, (_, index) => ({
+      item_id: 1, target_id: 20 + index, beneficiary_telegram_id: '9007199254740993',
+      rights: index < 3 ? 'active' : 'expired', permanent: index === 2,
+      expires_at: index < 3 ? '2027-01-01T00:00:00Z' : '2026-01-01T00:00:00Z',
+      member_removal: index < 3 ? 'none' : 'failed', invite_cleanup: index === 4 ? 'failed' : 'none',
+    }))
+    mocks.list.mockResolvedValue({ data: { data: [{ id: 3, order_no: 'MULTI', status: 'paid', items: [], membership_groups: groups }] } })
+    root = document.createElement('div'); document.body.append(root); app = createApp(TelegramMembershipOrders)
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': i18n.global.getLocaleMessage('zh-CN') } }))
+    const state = (app.mount(root).$ as unknown as { setupState: any }).setupState
+    await flush()
+    const cells = root.querySelectorAll('tbody tr:first-child td')
+    expect(cells[5]?.textContent).toBe('2027-01-01 08:00:00')
+    for (const [index, text] of [[6, '有效 3/5'], [7, '踢出失败 2/5'], [8, '失败 1/5']] as const) {
+      const cell = cells[index]!
+      expect(cell.classList.contains('whitespace-nowrap')).toBe(true)
+      expect(cell.querySelectorAll('.inline-flex')).toHaveLength(1)
+      expect(cell.querySelector('.inline-flex')?.textContent).toBe(text)
+    }
+    const rights = cells[6]!.querySelector<HTMLElement>('.text-warning')!
+    rights.focus(); await flush()
+    const tooltip = document.querySelector('[data-slot="tooltip-content"]')
+    expect(tooltip?.textContent).toContain('目标编号 22 · 有效 · 永久有效')
+    expect(tooltip?.textContent).toContain('目标编号 24 · 已到期 · 2026-01-01 08:00:00')
+    expect(tooltip?.textContent).not.toContain('9007199254740993')
+    expect(mocks.detail).not.toHaveBeenCalled()
+    rights.blur(); await flush()
+    state.orders[0].membership_groups = Array.from({ length: 100 }, (_, i) => ({ ...groups[0], target_id: i + 1 }))
+    await flush()
+    expect(cells[6]?.querySelector('.bg-success')?.textContent).toBe('有效 100/100')
+    expect(cells[5]?.textContent).toBe('2027-01-01 08:00:00')
+    expect(cells[7]?.textContent).toBe('无')
+    expect(cells[8]?.textContent).toBe('无')
   })
   it('uses semantic status badges and keeps a loading-safe footer for empty results', async () => {
     mocks.auth = reactive({ token: 'first', isSuper: false, permissions: [], hasPermission: (permission: string) => permission === 'GET:/admin/telegram-bot/membership/orders' })

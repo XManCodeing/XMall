@@ -1,6 +1,7 @@
 import { api } from './client'
 
 export const recoveryBase = '/admin/telegram-bot/recovery'
+export interface RecoveryTaskFilter { bot_id?: string; kind?: string; state?: string }
 export interface RecoveryTask {
   id: string
   version: string
@@ -91,7 +92,7 @@ export const telegramRecoveryAPI = {
   /** Read persisted tasks only. @param after Cursor string. @returns API response with one bounded page. */
   list: (after = '0') => api.get(`${recoveryBase}/tasks`, { params: { after_id: after, limit: 20 } }),
   /** Read a numbered task page directly. @param page Page number. @param pageSize Bounded size. @returns Counted page response. */
-  listPage: (page = 1, pageSize = 20) => api.get(`${recoveryBase}/tasks`, { params: { page, page_size: pageSize } }),
+  listPage: (page = 1, pageSize = 20, filters: RecoveryTaskFilter = {}) => api.get(`${recoveryBase}/tasks`, { params: { ...filters, page, page_size: pageSize } }),
   /** Read a numbered checkpoint page directly. @param id Task ID. @param page Page number. @param pageSize Bounded size. @returns Counted page response. */
   stepsPage: (id: string, page = 1, pageSize = 20) => api.get(`${recoveryBase}/tasks/${id}/steps`, { params: { page, page_size: pageSize } }),
   /** Read safe immutable snapshot. @param id Decimal task ID. @returns Task and snapshot response. */

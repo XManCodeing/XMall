@@ -2,6 +2,7 @@ package ginutil
 
 import (
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,23 @@ func ParseQueryUint(raw string, zeroInvalid bool) (uint, error) {
 		return 0, errors.New("query value is invalid")
 	}
 	return uint(parsed), nil
+}
+
+// OptionalQueryID 仅在参数缺省时返回零；禁止重复、空值和非法编码静默扩大查询范围。
+func OptionalQueryID(c *gin.Context, key string) (uint, error) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return 0, err
+	}
+	values, present := query[key]
+	if !present {
+		return 0, nil
+	}
+	id, err := strconv.ParseUint(values[0], 10, 63)
+	if len(values) != 1 || err != nil || id == 0 || strconv.FormatUint(id, 10) != values[0] {
+		return 0, errors.New("invalid query ID")
+	}
+	return uint(id), nil
 }
 
 // ParseQueryBool 解析可选查询参数中的布尔值，未传或空白返回 false。

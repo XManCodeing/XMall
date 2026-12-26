@@ -65,6 +65,9 @@ func (r *Store) GetByID(ctx context.Context, id uint) (*broadcastdomain.Broadcas
 func (r *Store) List(ctx context.Context, filter broadcastcontract.ListFilter) ([]broadcastdomain.Broadcast, int64, error) {
 	query := r.db.WithContext(ctx).Model(&broadcastdomain.Broadcast{}).Where("deleted_at IS NULL")
 
+	if filter.BotID != 0 {
+		query = query.Where("bot_id = ?", filter.BotID)
+	}
 	if filter.ActiveOnly {
 		query = query.Where("status IN ?", []string{"pending", "running"})
 	}

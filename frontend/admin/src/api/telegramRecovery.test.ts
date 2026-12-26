@@ -22,6 +22,9 @@ describe('recovery preview-only API', () => {
   it('requests numbered pages directly without cursor traversal or unbounded sizes', () => {
     telegramRecoveryAPI.listPage(4, 50)
     expect(mocks.get).toHaveBeenLastCalledWith('/admin/telegram-bot/recovery/tasks', { params: { page: 4, page_size: 50 } })
+    const filters = { bot_id: '9007199254740993', kind: 'identity_transfer', state: 'completed' }
+    telegramRecoveryAPI.listPage(1, 20, filters)
+    expect(mocks.get).toHaveBeenLastCalledWith('/admin/telegram-bot/recovery/tasks', { params: { ...filters, page: 1, page_size: 20 } })
     telegramRecoveryAPI.stepsPage('9007199254740993', 7, 10)
     expect(mocks.get).toHaveBeenLastCalledWith('/admin/telegram-bot/recovery/tasks/9007199254740993/steps', { params: { page: 7, page_size: 10 } })
   })

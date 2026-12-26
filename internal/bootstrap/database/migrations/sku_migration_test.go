@@ -619,6 +619,8 @@ const preModuleEnableProjectionV11Fingerprint = "7cb6d249cb7915e2d13e9ca7e3b920d
 const preBotSafetyStageV21Fingerprint = "c812cdeea95a65bff73774876046a30e5ad1a97549fdabb242c89c55b9dd8840"
 
 var schemaFingerprints = map[int64]string{
+	// v50 records instance-scoped admin reads only, without changing tables or historical data.
+	50: "08e294e4520f0ca44e2b5be931ea20d84d6e6b427914b858e7fa7bc784c17877",
 	// v49 adds target kind and channel visibility to existing Telegram targets.
 	49: "5fe313be64824c186d74de3e0c005db116399a1767809b0c154f7e5e39785dbf",
 	// v48 records idle-scan safety only; existing schemas and historical records remain unchanged.

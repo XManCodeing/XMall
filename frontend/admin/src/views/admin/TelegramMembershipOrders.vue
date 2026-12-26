@@ -15,15 +15,20 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogScrollContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import MembershipDisposition from './components/MembershipDisposition.vue'
 import MembershipAccessRecovery from './components/MembershipAccessRecovery.vue'
+import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import MembershipOrderLedger from './components/MembershipOrderLedger.vue'
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import { formatDate, formatMoney, getLocalizedText } from '@/utils/format'
 import { orderStatusLabel } from '@/utils/status'
 import { Badge } from '@/components/ui/badge'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { membershipStatusVariant } from '@/utils/membershipStatus'
-import { membershipOrderFilters, membershipDimensionLabels, membershipOrderStateKey } from '@/utils/membershipOrderState'
-import type { MembershipRightsState, MembershipMemberRemovalState, MembershipInviteCleanupState } from '@/api/telegramMembership'
+import {
+  membershipOrderFilters, membershipDimensionLabels, membershipOrderStateKey,
+  membershipOrderExpiry, membershipStateSummary, type MembershipOrderDimension,
+} from '@/utils/membershipOrderState'
+import type { MembershipOrderGroupState, MembershipRightsState, MembershipMemberRemovalState, MembershipInviteCleanupState } from '@/api/telegramMembership'
 import { Copy } from 'lucide-vue-next'
 import { copyText } from '@/utils/clipboard'
 import { notifyErrorOnce, notifySuccess } from '@/utils/notify'
@@ -47,6 +52,27 @@ const tabs = computed(() => (['orders', 'tasks', 'reviews', 'lifecycle'] as cons
 }))
 watch(tabs, available => { if (!available.includes(currentTab.value)) currentTab.value = available[0] || 'orders' }, { immediate: true, flush: 'sync' })
 const orders = ref<MembershipOrder[]>([]), loading = ref(false), error = ref('')
+const dimensions = ['rights', 'member_removal', 'invite_cleanup'] as const
+const orderRows = computed(() => orders.value.map(order => {
+  const groups = order.membership_groups ?? []
+  const expiry = membershipOrderExpiry(groups)
+  const stateCells = dimensions.map(dimension => {
+    const { label, suffix, status } = membershipStateSummary(dimension, groups)
+    return { dimension, text: t(label) + suffix, variant: status === 'none' ? undefined : membershipStatusVariant(status) }
+  })
+  const cells = [{ dimension: 'validity' as const, text: expiry ? formatDate(expiry) : '', variant: undefined }, ...stateCells]
+  return { order, groups, cells }
+}))
+
+/** 只在浮层内显示购买目标编号；不请求订单详情或显示受益人身份。 */
+function groupDetail(group: MembershipOrderGroupState, column: MembershipOrderDimension | 'validity') {
+  const dimension = column === 'validity' ? 'rights' : column
+  const state = t(membershipOrderStateKey(dimension, group[dimension]))
+  const validity = group.permanent ? t('membershipOrderState.permanent') : formatDate(group.expires_at)
+  return `${t('telegramSupport.targetID')} ${group.target_id} · ${state} · ${validity}`
+}
+const canBots = computed(() => auth.hasPermission('GET:/admin/telegram-bot/instances'))
+const botFilter = ref('')
 const orderNo = ref(''), status = ref('all'), telegramIdentity = ref('')
 const evidenceFilters = ref<{ rights: MembershipRightsState | 'all'; member_removal: MembershipMemberRemovalState | 'all'; invite_cleanup: MembershipInviteCleanupState | 'all' }>({ rights: 'all', member_removal: 'all', invite_cleanup: 'all' })
 const pagination = ref({ page: 1, page_size: 20, total: 0, total_page: 0 })
@@ -84,6 +110,7 @@ async function fetchOrders(page = 1, options: ListFetchOptions = {}) {
     const filters = evidenceFilters.value
     const response = await telegramMembershipAPI.orders({
       page, page_size: pagination.value.page_size, user_keyword: telegramIdentity.value.trim() || undefined,
+      bot_instance_id: canBots.value ? botFilter.value || undefined : undefined,
       order_no: orderNo.value.trim() || undefined, status: status.value === 'all' ? undefined : status.value,
       rights: filters.rights === 'all' ? undefined : filters.rights,
       member_removal: filters.member_removal === 'all' ? undefined : filters.member_removal,
@@ -126,18 +153,19 @@ async function searchOrders() {
 /** 清空订单筛选并回到第一页查询。@returns 查询完成。 */
 async function resetFilters() {
   if (loading.value || refreshing.value) return
-  orderNo.value = ''; status.value = 'all'; telegramIdentity.value = ''
+  orderNo.value = ''; status.value = 'all'; telegramIdentity.value = ''; botFilter.value = ''
   evidenceFilters.value = { rights: 'all', member_removal: 'all', invite_cleanup: 'all' }
   await searchOrders()
 }
 /** Existing pagination component reports page-size changes separately. */
 function changePageSize(size: number) { pagination.value.page_size = size; void fetchOrders(1) }
-watch(() => [orderNo.value, status.value, telegramIdentity.value, ...Object.values(evidenceFilters.value)], () => {
+watch(() => [botFilter.value, orderNo.value, status.value, telegramIdentity.value, ...Object.values(evidenceFilters.value)], () => {
   // A response for an earlier filter draft must never appear under the new controls.
   generation++; loading.value = false; orders.value = []; error.value = ''
   pagination.value = { ...pagination.value, page: 1, total: 0, total_page: 0 }
 }, { flush: 'sync' })
 watch(() => [auth.token, auth.isSuper, JSON.stringify(auth.permissions)], () => {
+  botFilter.value = ''
   generation++; detailGeneration++; orders.value = []; detail.value = undefined; detailOpen.value = false
   loading.value = false; detailLoading.value = false; error.value = ''; detailError.value = ''; pagination.value.total = 0
 }, { flush: 'sync' })
@@ -154,14 +182,15 @@ onMounted(() => { void fetchOrders() })
         <section class="space-y-4" :aria-label="t('telegramMembership.tabs.orders')">
     <div v-if="canList" data-guide="orders-filter" class="rounded-xl border border-border bg-card p-4 shadow-sm">
       <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-        <Input v-model="orderNo" class="w-full md:w-48" :placeholder="t('admin.orders.filterOrderNo')" @keydown.enter="searchOrders" />
-        <Input v-model="telegramIdentity" class="w-full md:w-64" :placeholder="t('membershipOrderState.searchIdentity')" :aria-label="t('membershipOrderState.searchIdentity')" @keydown.enter="searchOrders" />
+        <Input v-model="orderNo" class="w-full md:w-48 focus-visible:ring-0 focus-visible:bg-muted" :placeholder="t('admin.orders.filterOrderNo')" @keydown.enter="searchOrders" />
+        <Input v-model="telegramIdentity" class="w-full md:w-64 focus-visible:ring-0 focus-visible:bg-muted" :placeholder="t('membershipOrderState.searchIdentity')" :aria-label="t('membershipOrderState.searchIdentity')" @keydown.enter="searchOrders" />
+        <TelegramBotSelect v-if="canBots" v-model="botFilter" inline-label class="w-full md:w-56" />
         <Select v-model="status">
-          <SelectTrigger class="h-9 w-full md:w-40"><SelectValue :placeholder="t('admin.orders.filterStatusAll')" /></SelectTrigger>
+          <SelectTrigger class="h-9 w-full md:w-40 focus:ring-0 focus-visible:bg-muted"><SelectValue :placeholder="t('admin.orders.filterStatusAll')" /></SelectTrigger>
           <SelectContent><SelectItem value="all">{{ t('admin.orders.filterStatusAll') }}</SelectItem><SelectItem v-for="value in statuses" :key="value" :value="value">{{ orderStatusLabel(t, value) }}</SelectItem></SelectContent>
         </Select>
         <Select v-for="(values, dimension) in membershipOrderFilters" :key="dimension" v-model="evidenceFilters[dimension]">
-          <SelectTrigger class="h-9 w-full md:w-44" :aria-label="t(`membershipOrderState.${membershipDimensionLabels[dimension]}`)">
+          <SelectTrigger class="h-9 w-full md:w-44 focus:ring-0 focus-visible:bg-muted" :aria-label="t(`membershipOrderState.${membershipDimensionLabels[dimension]}`)">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -169,10 +198,11 @@ onMounted(() => { void fetchOrders() })
             <SelectItem v-for="value in values" :key="value" :value="value">{{ t(membershipOrderStateKey(dimension, value)) }}</SelectItem>
           </SelectContent>
         </Select>
-        <Button size="sm" variant="outline" :disabled="loading || refreshing" @click="searchOrders">{{ t('admin.common.search') }}</Button>
-        <Button size="sm" variant="outline" :disabled="loading || refreshing" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
+        <Button size="sm" variant="outline" class="h-9 focus-visible:ring-0" :disabled="loading || refreshing" @click="searchOrders">{{ t('admin.common.search') }}</Button>
+        <Button size="sm" variant="outline" class="h-9 focus-visible:ring-0" :disabled="loading || refreshing" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
       </div>
     </div>
+    <TooltipProvider>
     <div v-if="canList" data-guide="orders-list" class="rounded-xl border border-border bg-card overflow-hidden relative">
       <Table class="min-w-[880px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
@@ -191,7 +221,7 @@ onMounted(() => { void fetchOrders() })
         <TableBody class="divide-y divide-border">
           <TableRow v-if="loading"><TableCell :colspan="12" class="p-0"><TableSkeleton :columns="12" :rows="5" /></TableCell></TableRow>
           <TableRow v-else-if="!orders.length && !error"><TableCell :colspan="12" class="px-4 py-8 text-center text-muted-foreground">{{ t('admin.orders.empty') }}</TableCell></TableRow>
-          <TableRow v-for="order in orders" :key="order.id" class="hover:bg-muted/30">
+          <TableRow v-for="{ order, groups, cells } in orderRows" :key="order.id" class="hover:bg-muted/30">
             <TableCell class="w-[200px] min-w-[140px] max-w-[200px] px-4 py-3">
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="min-w-0 truncate font-medium text-foreground text-xs" :title="order.order_no">{{ order.order_no }}</span>
@@ -217,17 +247,20 @@ onMounted(() => { void fetchOrders() })
             </TableCell>
             <TableCell class="px-4 py-3 font-mono text-xs text-foreground">{{ formatMoney(order.total_amount, order.currency) }}</TableCell>
             <TableCell class="px-4 py-3"><Badge :variant="membershipStatusVariant(order.status)">{{ orderStatusLabel(t, order.status) }}</Badge></TableCell>
-            <TableCell class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-              <template v-for="group in order.membership_groups" :key="`${group.item_id}:${group.target_id}`">
-                <div v-if="!group.permanent && group.expires_at">{{ formatDate(group.expires_at) }}</div>
-              </template>
-            </TableCell>
-            <TableCell v-for="dimension in (['rights', 'member_removal', 'invite_cleanup'] as const)" :key="dimension" class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-              <div v-for="group in order.membership_groups" :key="`${group.item_id}:${group.target_id}`">
-                <span v-if="group[dimension] === 'none'">{{ t('membershipOrderState.none') }}</span>
-                <Badge v-else :variant="membershipStatusVariant(membershipOrderStateKey(dimension, group[dimension]).endsWith('.unconfirmed') ? 'unconfirmed' : group[dimension])">{{ t(membershipOrderStateKey(dimension, group[dimension])) }}</Badge>
-              </div>
-              <Badge v-if="!order.membership_groups?.length" :variant="membershipStatusVariant('unconfirmed')">{{ t('membershipOrderState.unconfirmed') }}</Badge>
+            <TableCell v-for="cell in cells" :key="cell.dimension" class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+              <Tooltip v-if="groups.length > 1 && cell.text">
+                <TooltipTrigger as-child>
+                  <Badge v-if="cell.variant" tabindex="0" :variant="cell.variant">{{ cell.text }}</Badge>
+                  <span v-else tabindex="0">{{ cell.text }}</span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  <div class="max-h-64 overflow-y-auto overscroll-contain space-y-1">
+                    <p v-for="group in groups" :key="`${group.item_id}:${group.target_id}`">{{ groupDetail(group, cell.dimension) }}</p>
+                  </div>
+                </TooltipContent>
+              </Tooltip>
+              <Badge v-else-if="cell.variant" :variant="cell.variant">{{ cell.text }}</Badge>
+              <span v-else>{{ cell.text }}</span>
             </TableCell>
             <TableCell class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{{ formatDate(order.created_at) }}</TableCell>
             <TableCell class="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{{ formatDate(order.updated_at) }}</TableCell>
@@ -243,6 +276,7 @@ onMounted(() => { void fetchOrders() })
       </Table>
       <ListPagination always-show :loading="loading || refreshing" :page="pagination.page" :page-size="pagination.page_size" :page-size-options="[10, 20, 50, 100]" :total="pagination.total" :total-page="pagination.total_page" @change-page="fetchOrders" @change-page-size="changePageSize" />
     </div>
+    </TooltipProvider>
     </section>
     </TabsContent>
     <TabsContent v-if="tabs.includes('tasks')" value="tasks" :force-mount="true" v-show="currentTab === 'tasks'" class="mt-0">

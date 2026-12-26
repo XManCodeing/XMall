@@ -94,17 +94,37 @@ describe('B7 preview-only recovery page', () => {
     state.items = []; await flush()
     expect(root.querySelector('td[colspan="6"]')?.className).toContain('px-6 py-8 text-center')
   })
-  it('refreshes the first numbered page on every click without adding a reset', async () => {
+  it('searches by instance, kind and state before paging and resets to page one', async () => {
     const state = mount(); await flush()
     await state.load(4); await flush()
-    expect(state.page).toBe(4); expect(mocks.listPage).toHaveBeenLastCalledWith(4, 20)
-    const refresh = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === telegramRecoveryMessages['zh-CN'].refresh)!
-    refresh.click(); await flush()
-    expect(state.page).toBe(1); expect(mocks.listPage).toHaveBeenLastCalledWith(1, 20)
-    const count = mocks.listPage.mock.calls.length
-    refresh.click(); await flush()
-    expect(mocks.listPage).toHaveBeenCalledTimes(count + 1); expect(mocks.listPage).toHaveBeenLastCalledWith(1, 20)
-    expect(root.textContent).not.toContain('admin.common.reset')
+    expect(state.page).toBe(4); expect(mocks.listPage).toHaveBeenLastCalledWith(4, 20, {})
+    const toolbar = root.querySelector('[data-guide="recovery-filter"]')!
+    expect(toolbar.querySelectorAll('[role="combobox"]')).toHaveLength(3)
+    const [search, reset] = toolbar.querySelectorAll<HTMLButtonElement>('button:not([role="combobox"])')
+    state.taskBot = '9007199254740993'; state.taskKind = 'bot_replace'; state.taskState = 'completed'
+    search!.click(); await flush()
+    const filters = { bot_id: '9007199254740993', kind: 'bot_replace', state: 'completed' }
+    expect(state.page).toBe(1); expect(mocks.listPage).toHaveBeenLastCalledWith(1, 20, filters)
+    state.taskState = 'all'
+    await state.load(2); expect(mocks.listPage).toHaveBeenLastCalledWith(2, 20, filters)
+    reset!.click(); await flush()
+    expect(mocks.listPage).toHaveBeenLastCalledWith(1, 20, {})
+    expect([state.taskBot, state.taskKind, state.taskState]).toEqual(['', 'all', 'all'])
+  })
+  it('filters source groups independently and clears selection and stale version on instance change', async () => {
+    const state = mount(); await flush()
+    state.taskBot = '9007199254740994'
+    state.openEditor('group'); await flush()
+    state.targetID = '1'; state.chatID = '-777'; state.reason = 'replace'
+    expect(state.valid).toBe(true)
+    state.changeGroupBot('9007199254740993'); await flush()
+    expect(mocks.bots).toHaveBeenCalledTimes(1)
+    expect(mocks.groups).toHaveBeenLastCalledWith({ page: 1, page_size: 20, purpose: 'membership', bot_instance_id: '9007199254740993' })
+    expect(state.groups).toEqual([]); expect(state.targetID).toBe(''); expect(state.chatID).toBe(''); expect(state.valid).toBe(false)
+    await state.submit(); expect(mocks.preflight).not.toHaveBeenCalled()
+    expect(state.taskBot).toBe('9007199254740994')
+    state.changeGroupBot(''); await flush()
+    expect(state.groups).toHaveLength(1)
   })
   it('reads empty and paginated group envelopes without enabling stale selections on failure', async () => {
     const state = mount(); await flush()
@@ -426,11 +446,13 @@ describe('B7 preview-only recovery page', () => {
     mocks.auth.hasPermission = (permission: string) => !permission.endsWith('/resume'); expect(state.canExecute('resume')).toBe(false)
   })
   it('rejects unsafe numeric Bot IDs and ignores list results after account changes', async () => {
+    mocks.bots.mockResolvedValueOnce({ data: { data: { items: [{ id: 9007199254740992, username: 'rounded' }, { id: 1, username: 'safe' }] } } })
     const state = mount(); await flush()
-    mocks.bots.mockResolvedValue({ data: { data: { items: [{ id: 9007199254740992, username: 'rounded' }, { id: 1, username: 'safe' }] } } })
     state.openEditor('bot'); await flush(); expect(state.bots).toEqual([{ id: '1', username: 'safe' }])
     let resolve!: (value: unknown) => void
-    mocks.bots.mockImplementation(() => new Promise(done => { resolve = done })); const pending = state.refreshBots()
+    mocks.bots.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    mocks.bots.mockResolvedValue({ data: { data: { items: [] } } })
+    const pending = state.refreshBots()
     mocks.auth.token = 'revoked'; resolve({ data: { data: { items: [{ id: '2', username: 'stale' }] } } }); await pending
     expect(state.bots).toEqual([]); expect(state.editorOpen).toBe(false); expect(state.sourceBotID).toBe('')
   })

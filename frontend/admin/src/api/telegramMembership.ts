@@ -47,6 +47,7 @@ export type MembershipRightsState = 'none' | 'pending' | 'active' | 'expired' | 
 export type MembershipMemberRemovalState = 'none' | 'removed' | 'present' | 'failed' | 'pending' | 'not_required' | 'mixed' | 'unknown' | 'unconfirmed'
 export type MembershipInviteCleanupState = 'none' | 'succeeded' | 'failed' | 'pending' | 'not_required' | 'mixed' | 'unknown' | 'unconfirmed'
 export interface MembershipOrderQuery extends Record<string, unknown> {
+  bot_instance_id?: string
   rights?: MembershipRightsState
   member_removal?: MembershipMemberRemovalState
   invite_cleanup?: MembershipInviteCleanupState
@@ -110,7 +111,7 @@ export type MembershipProductInput = Record<string, unknown> & { membership: Mem
 export const membershipBase = '/admin/telegram-bot/membership'
 /** All product fields and membership configuration are committed in one request/transaction. */
 export const telegramMembershipAPI = {
-  products: (params: Record<string, unknown>) => api.get(`${membershipBase}/products`, { params }),
+  products: (params: { page?: number; page_size?: number; slug?: string; search?: string; bot_instance_id?: string }) => api.get(`${membershipBase}/products`, { params }),
   /** 为历史商品幂等生成短码，已存在时返回原分享链接。 */
   share: (id: number) => api.post(`${membershipBase}/products/${id}/share`, {}),
   product: (id: number) => api.get(`${membershipBase}/products/${id}`),

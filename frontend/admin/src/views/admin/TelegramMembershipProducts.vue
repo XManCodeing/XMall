@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import TableSkeleton from '@/components/TableSkeleton.vue'
 import ListPagination from '@/components/ListPagination.vue'
+import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import MembershipProductEditModal from './components/MembershipProductEditModal.vue'
 import { useMembershipProductOperations } from '@/composables/useMembershipProductOperations'
 import { Share2 } from 'lucide-vue-next'
@@ -23,6 +24,9 @@ const { t } = useI18n()
 const auth = useAdminAuthStore()
 const can = (method: string, id?: number) => auth.hasPermission(`${method}:${membershipBase}/products${id ? `/${id}` : ''}`)
 const canList = computed(() => can('GET'))
+const canBots = computed(() => auth.hasPermission('GET:/admin/telegram-bot/instances'))
+const botFilter = ref('')
+let applied: { search: string; bot_instance_id?: string } = { search: '' }
 const products = ref<MembershipProduct[]>([]), loading = ref(false), error = ref(''), searchQuery = ref('')
 const pagination = ref({ page: 1, page_size: 10, total: 0, total_page: 0 })
 const editor = ref<InstanceType<typeof MembershipProductEditModal>>()
@@ -122,7 +126,7 @@ async function fetchProducts(page = pagination.value.page): Promise<boolean> {
   if (!canList.value) return false
   loading.value = true
   try {
-    const response = await telegramMembershipAPI.products({ page, page_size: pagination.value.page_size, search: searchQuery.value })
+    const response = await telegramMembershipAPI.products({ page, page_size: pagination.value.page_size, ...applied })
     if (request !== generation || !canList.value) return false
     if (!Array.isArray(response.data?.data) || !response.data.pagination) throw new Error(t('common.api.responseMissing'))
     products.value = response.data.data
@@ -148,18 +152,23 @@ async function toggleStatus(product: MembershipProduct): Promise<void> {
 /** 按当前关键词从第一页查询，重复搜索重新读取数据。@returns 查询完成。 */
 async function searchProducts() {
   if (loading.value) return
+  applied = { search: searchQuery.value, bot_instance_id: canBots.value ? botFilter.value || undefined : undefined }
   pagination.value.page = 1
   await fetchProducts(1)
 }
-/** 清空关键词并回到第一页查询。@returns 查询完成。 */
+/** 清空关键词和实例并回到第一页查询。@returns 查询完成。 */
 async function resetFilters() {
   if (loading.value) return
-  searchQuery.value = ''
+  searchQuery.value = ''; botFilter.value = ''
   await searchProducts()
 }
 /** Existing pagination component reports page-size changes separately. */
 function changePageSize(size: number) { pagination.value.page_size = size; void fetchProducts(1) }
-watch(() => [auth.token, auth.isSuper, JSON.stringify(auth.permissions)], () => { generation++; operations.reset(); products.value = []; loading.value = false; error.value = ''; searchQuery.value = ''; pagination.value.total = 0 }, { flush: 'sync' })
+watch(() => [auth.token, auth.isSuper, JSON.stringify(auth.permissions)], () => {
+  generation++; operations.reset(); products.value = []; loading.value = false; error.value = ''
+  searchQuery.value = ''; botFilter.value = ''; applied = { search: '', bot_instance_id: undefined }
+  pagination.value = { ...pagination.value, page: 1, total: 0, total_page: 0 }
+}, { flush: 'sync' })
 onMounted(() => {
   void fetchProducts()
   const id = Number(route?.query.product_id)
@@ -183,10 +192,11 @@ onMounted(() => {
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
           </div>
-          <Input id="membership-products-search" v-model="searchQuery" class="pl-9" :placeholder="t('admin.products.searchPlaceholder')" :aria-label="t('admin.products.searchPlaceholder')" @keydown.enter="searchProducts" />
+          <Input id="membership-products-search" v-model="searchQuery" class="pl-9 focus-visible:ring-0 focus-visible:bg-muted" :placeholder="t('admin.products.searchPlaceholder')" :aria-label="t('admin.products.searchPlaceholder')" @keydown.enter="searchProducts" />
         </div>
-        <Button variant="outline" size="sm" class="h-9 w-full sm:w-auto" :disabled="loading" @click="searchProducts">{{ t('admin.common.search') }}</Button>
-        <Button variant="outline" size="sm" class="h-9 w-full sm:w-auto" :disabled="loading" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
+        <TelegramBotSelect v-if="canBots" v-model="botFilter" inline-label class="w-full md:w-56" :disabled="loading" />
+        <Button variant="outline" size="sm" class="h-9 w-full sm:w-auto focus-visible:ring-0" :disabled="loading" @click="searchProducts">{{ t('admin.common.search') }}</Button>
+        <Button variant="outline" size="sm" class="h-9 w-full sm:w-auto focus-visible:ring-0" :disabled="loading" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
       </div>
     </div>
     <p v-if="operations.notice.value" role="alert" class="text-sm text-destructive">{{ operations.notice.value }}</p>

@@ -24,6 +24,8 @@ export function useIdentitySelection(account: Ref<string>, oldID: Ref<string>, l
   const busy = ref(false), error = ref(''), orderID = ref('')
   let generation = 0
   const canUsers = computed(() => auth.hasPermission('GET:/admin/users'))
+  const orderBot = ref('')
+  const canBots = computed(() => auth.hasPermission('GET:/admin/telegram-bot/instances'))
   const canOrders = computed(() => auth.hasPermission(`GET:${membershipBase}/orders`))
   /** Check the precise order detail permission. @param id Order ID. @returns Allowed read. */
   const canOrder = (id: string) => auth.hasPermission(`GET:${membershipBase}/orders/${id}`)
@@ -45,7 +47,7 @@ export function useIdentitySelection(account: Ref<string>, oldID: Ref<string>, l
     try {
       const response = kind === 'users'
         ? await adminAPI.getUsers({ keyword: keyword.value.trim() || undefined, page, page_size: 20 })
-        : await telegramMembershipAPI.orders({ user_id: account.value, page, page_size: 20 })
+        : await telegramMembershipAPI.orders({ user_id: account.value, page, page_size: 20, bot_instance_id: orderBot.value || undefined })
       if (request !== generation || locked.value || !(kind === 'users' ? canUsers.value : canOrders.value)) return
       const rows = response.data.data
       if (!Array.isArray(rows)) throw new Error('Invalid candidate list')
@@ -85,6 +87,8 @@ export function useIdentitySelection(account: Ref<string>, oldID: Ref<string>, l
         if (safeID(item.membership_snapshot?.account_id) !== account.value || item.membership_ledger?.state !== 'recorded') return []
         return (item.membership_ledger.effective || []).flatMap(target => {
           const targetID = safeID(target.target_id)
+          if (orderBot.value && !item.membership_snapshot?.targets?.some(snapshot =>
+            safeID(snapshot.target_id) === targetID && safeID(snapshot.bot_instance_id) === orderBot.value)) return []
           return targetID && target.beneficiary_telegram_id === oldID.value ? [targetID] : []
         })
       })
@@ -92,10 +96,10 @@ export function useIdentitySelection(account: Ref<string>, oldID: Ref<string>, l
     } catch { if (request === generation) error.value = t('telegramRecovery.identity.lookupFailed') }
     finally { if (request === generation) busy.value = false }
   }
-  watch([account, oldID, locked], clear, { flush: 'sync' })
+  watch([account, oldID, locked, orderBot], clear, { flush: 'sync' })
   watch(() => [auth.token, auth.isSuper, JSON.stringify(auth.permissions)], () => {
-    clear(); users.value = []; keyword.value = ''; userPage.value = 1; userNext.value = false
+    clear(); orderBot.value = ''; users.value = []; keyword.value = ''; userPage.value = 1; userNext.value = false
   }, { flush: 'sync' })
   onBeforeUnmount(clear)
-  return { keyword, users, orders, targets, userPage, orderPage, userNext, orderNext, busy, error, orderID, canUsers, canOrders, canOrder, load, resetUsers, selectOrder }
+  return { keyword, users, orders, targets, userPage, orderPage, userNext, orderNext, busy, error, orderID, canUsers, canOrders, canBots, orderBot, canOrder, load, resetUsers, selectOrder }
 }

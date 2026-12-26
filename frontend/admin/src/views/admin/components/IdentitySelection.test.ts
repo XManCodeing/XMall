@@ -6,7 +6,7 @@ import i18n from '@/i18n'
 import { telegramRecoveryMessages } from '@/i18n/telegramRecovery'
 const mocks = vi.hoisted(() => ({ users: vi.fn(), orders: vi.fn(), order: vi.fn() }))
 vi.mock('@/stores/auth', () => ({ useAdminAuthStore: () => ({ token: 'test', permissions: [], isSuper: false, hasPermission: () => true }) }))
-vi.mock('@/api/admin', () => ({ adminAPI: { getUsers: mocks.users } }))
+vi.mock('@/api/admin', () => ({ adminAPI: { getUsers: mocks.users, getTelegramBotInstances: async () => ({ data: { data: { items: [{ id: 19, username: 'shop_bot' }] } } }) } }))
 vi.mock('@/api/telegramMembership', () => ({ membershipBase: '/admin/telegram-bot/membership', telegramMembershipAPI: { orders: mocks.orders, order: mocks.order } }))
 let app: App, root: HTMLDivElement
 /** Mount the real selector in the requested locale. @param locale Locale under test. @returns Draft and component state. */

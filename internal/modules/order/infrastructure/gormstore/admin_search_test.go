@@ -43,10 +43,18 @@ func TestMembershipOrderScopeOnlySnapshots(t *testing.T) {
 	if err := db.Create(&membership.ProductConfig{ProductID: 88, Version: 1, Quantity: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&membership.OrderItemSnapshot{OrderItemID: 11, ProductID: 88, Quantity: 1, Targets: []membership.SnapshotTarget{}}).Error; err != nil {
+	if err := db.Create(&membership.OrderItemSnapshot{OrderItemID: 11, ProductID: 88, Quantity: 1, Targets: []membership.SnapshotTarget{
+		{TargetID: 1, BotInstanceID: 12}, {TargetID: 2, BotInstanceID: 12}, {TargetID: 3, BotInstanceID: 19},
+	}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	scoped := store.MembershipOnly()
+	for botID, want := range map[uint]int64{12: 1, 19: 1, 2: 0} {
+		rows, total, err := scoped.ListAdmin(ordercontract.ListFilter{MembershipBotID: botID, Page: 1, PageSize: 1})
+		if err != nil || total != want || len(rows) != int(want) || (want == 1 && rows[0].ID != parentID) {
+			t.Fatalf("bot %d scope: %d %+v %v", botID, total, rows, err)
+		}
+	}
 	rows, total, err := scoped.ListAdmin(ordercontract.ListFilter{Page: 1, PageSize: 20})
 	if err != nil || total != 1 || len(rows) != 1 || rows[0].ID != parentID || len(rows[0].Children) != 2 {
 		t.Fatalf("scope: %d %+v %v", total, rows, err)

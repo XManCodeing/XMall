@@ -5,7 +5,7 @@ import { useAdminAuthStore } from '@/stores/auth'
 import { useTelegramBotOptions } from './useTelegramBotOptions'
 import { telegramGroupsAPI, type TelegramGroup } from '@/api/telegramGroups'
 import { notifyErrorOnce } from '@/utils/notify'
-import { recoveryBase, telegramRecoveryAPI as api, validRecoveryChatID, validRecoveryBotID, type RecoveryTask, type RecoveryDetail, type RecoveryStep } from '@/api/telegramRecovery'
+import { recoveryBase, telegramRecoveryAPI as api, validRecoveryChatID, validRecoveryBotID, type RecoveryTaskFilter, type RecoveryTask, type RecoveryDetail, type RecoveryStep } from '@/api/telegramRecovery'
 
 type Permission = (method: string, path: string) => boolean
 type ErrorMessage = (cause: unknown) => string
@@ -22,6 +22,8 @@ function assertNumberedPage(data: unknown): void {
 
 /** Manage authorized numbered reads, isolating stale responses. @param can Permission predicate. @param message Safe error mapper. @returns Reader state and actions. */
 function useRecoveryReader(can: Permission, message: ErrorMessage) {
+  const taskBot = ref(''), taskKind = ref('all'), taskState = ref('all')
+  let applied: RecoveryTaskFilter = {}
   const items = ref<RecoveryTask[]>([]), loading = ref(false), error = ref('')
   const page = ref(1), pageSize = ref(20), total = ref(0), totalPage = ref(1), canList = computed(() => can('GET', '/tasks'))
   const detail = ref<RecoveryDetail>(), detailOpen = ref(false), detailLoading = ref(false), detailError = ref('')
@@ -29,15 +31,16 @@ function useRecoveryReader(can: Permission, message: ErrorMessage) {
   const stepsPage = ref(1), stepsPageSize = ref(20), stepsTotal = ref(0), stepsTotalPage = ref(1)
   let listGeneration = 0, detailGeneration = 0
   /** Fetch one database page and commit navigation only after success. @param target One-based page. @param size Requested size. @returns Completion promise. */
-  async function load(target = page.value, size = pageSize.value) {
+  async function load(target = page.value, size = pageSize.value, filters = applied) {
     if (!canList.value || loading.value || !Number.isSafeInteger(target) || target < 1 || ![10, 20, 50, 100].includes(size)) return
     const generation = ++listGeneration
     loading.value = true; error.value = ''
     try {
-      const response = await api.listPage(target, size)
+      const response = await api.listPage(target, size, filters)
       if (generation !== listGeneration || !canList.value) return
       const data = response.data.data
       assertNumberedPage(data)
+      applied = filters
       items.value = data.items; page.value = data.page; pageSize.value = data.page_size; total.value = data.total; totalPage.value = data.total_page
     } catch (cause) {
       if (generation === listGeneration) {
@@ -46,6 +49,18 @@ function useRecoveryReader(can: Permission, message: ErrorMessage) {
       }
     }
     finally { if (generation === listGeneration) loading.value = false }
+  }
+  function searchTasks() {
+    const filters: RecoveryTaskFilter = {}
+    if (taskBot.value) filters.bot_id = taskBot.value
+    if (taskKind.value !== 'all') filters.kind = taskKind.value
+    if (taskState.value !== 'all') filters.state = taskState.value
+    return load(1, pageSize.value, filters)
+  }
+  function resetTasks() {
+    if (loading.value || !canList.value) return
+    taskBot.value = ''; taskKind.value = 'all'; taskState.value = 'all'
+    return searchTasks()
   }
   /** Reset to the first page when changing size. @param size Selected size. @returns Completion promise. */
   async function changePageSize(size: number) { await load(1, size) }
@@ -83,10 +98,11 @@ function useRecoveryReader(can: Permission, message: ErrorMessage) {
     listGeneration++; detailGeneration++; items.value = []; detail.value = undefined; steps.value = []
     detailOpen.value = false; loading.value = false; detailLoading.value = false; stepsLoading.value = false
     error.value = ''; detailError.value = ''; stepsError.value = ''; stepsPage.value = 1; stepsPageSize.value = 20; stepsTotal.value = 0; stepsTotalPage.value = 1
+    applied = {}; taskBot.value = ''; taskKind.value = 'all'; taskState.value = 'all'
     page.value = 1; pageSize.value = 20; total.value = 0; totalPage.value = 1
   }
   watch(detailOpen, open => { if (!open) { detailGeneration++; detail.value = undefined; steps.value = []; stepsLoading.value = false } })
-  return { canList, items, loading, error, page, pageSize, total, totalPage, load, changePageSize, detail, detailOpen, detailLoading, detailError, show,
+  return { taskBot, taskKind, taskState, searchTasks, resetTasks, canList, items, loading, error, page, pageSize, total, totalPage, load, changePageSize, detail, detailOpen, detailLoading, detailError, show,
     steps, stepsLoading, stepsError, stepsPage, stepsPageSize, stepsTotal, stepsTotalPage, loadSteps, changeStepsPageSize, clear }
 }
 
@@ -94,9 +110,10 @@ function useRecoveryReader(can: Permission, message: ErrorMessage) {
 function useRecoveryDraft(canCreate: ComputedRef<boolean>, canGroups: ComputedRef<boolean>, canBotCreate: ComputedRef<boolean>, canBots: ComputedRef<boolean>, message: ErrorMessage) {
   const draftKind = ref<'group' | 'bot'>('group'), sourceBotID = ref(''), destinationBotID = ref('')
   const botRoutes = useRecoveryBotRoutes(sourceBotID, canGroups)
-  const { bots, botsLoading, botsError, loadBots, clearBots } = useTelegramBotOptions(canBots, message)
+  const botOptions = useTelegramBotOptions(canBots, message)
+  const { bots, botsLoading, botsError, loadBots, clearBots } = botOptions
   const editorOpen = ref(false), saving = ref(false), formError = ref(''), conflict = ref(false)
-  const groupPurpose = ref<'membership' | 'support'>('membership')
+  const groupPurpose = ref<'membership' | 'support'>('membership'), groupBot = ref('')
   const groups = ref<TelegramGroup[]>([]), groupsLoading = ref(false), groupsError = ref(''), groupsPage = ref(1), groupsTotal = ref(0)
   const targetID = ref(''), chatID = ref(''), reason = ref(''), requestKey = ref('')
   let epoch = 0, groupsGeneration = 0
@@ -117,9 +134,10 @@ function useRecoveryDraft(canCreate: ComputedRef<boolean>, canGroups: ComputedRe
     const generation = ++groupsGeneration, account = epoch, purpose = groupPurpose.value
     groupsLoading.value = true; groupsError.value = ''; groups.value = []; groupsTotal.value = 0; targetID.value = ''; conflict.value = false
     try {
-      const response = await telegramGroupsAPI.list({ page: requestedPage, page_size: 20, purpose })
+      const bot = groupBot.value
+      const response = await telegramGroupsAPI.list({ page: requestedPage, page_size: 20, purpose, bot_instance_id: bot || undefined })
       if (account !== epoch || generation !== groupsGeneration || purpose !== groupPurpose.value || !canGroups.value) return
-      groups.value = response.data.data.items.filter(group => group.purpose === purpose)
+      groups.value = response.data.data.items.filter(group => group.purpose === purpose && (!bot || String(group.bot_instance_id) === bot))
       groupsPage.value = response.data.data.page; groupsTotal.value = response.data.data.total
     } catch (cause) { if (account === epoch && generation === groupsGeneration) groupsError.value = message(cause) }
     finally { if (account === epoch && generation === groupsGeneration) groupsLoading.value = false }
@@ -129,9 +147,19 @@ function useRecoveryDraft(canCreate: ComputedRef<boolean>, canGroups: ComputedRe
    */
   function changeGroupPurpose(purpose: string) {
     if (saving.value || !canCreate.value || !canGroups.value || (purpose !== 'membership' && purpose !== 'support') || purpose === groupPurpose.value) return
+    groupPurpose.value = purpose
+    reloadSource()
+  }
+  function changeGroupBot(bot: string) {
+    if (saving.value || !canCreate.value || !canGroups.value || !canBots.value || bot === groupBot.value) return
+    if (bot && !bots.value.some(item => item.id === bot)) return
+    groupBot.value = bot
+    reloadSource()
+  }
+  /** 切换用途或实例后，旧群、目标聊天和预检版本不能继续使用。 */
+  function reloadSource() {
     groupsGeneration++; groupsLoading.value = false; groups.value = []; targetID.value = ''; chatID.value = ''
     groupsPage.value = 1; groupsTotal.value = 0; groupsError.value = ''; formError.value = ''; conflict.value = false; requestKey.value = ''
-    groupPurpose.value = purpose
     if (editorOpen.value && draftKind.value === 'group') void loadGroups()
   }
   /** Open the shared editor; reopening the same kind retains its draft. @param kind Preview scope. @returns Nothing. */
@@ -172,13 +200,13 @@ function useRecoveryDraft(canCreate: ComputedRef<boolean>, canGroups: ComputedRe
   }
   /** Discard drafts and invalidate pending callbacks. @returns Nothing. */
   function clear() {
-    epoch++; botRoutes.clear(); clearBots(); groupPurpose.value = 'membership'; sourceBotID.value = ''; destinationBotID.value = ''; draftKind.value = 'group'
+    epoch++; botRoutes.clear(); clearBots(); groupBot.value = ''; groupPurpose.value = 'membership'; sourceBotID.value = ''; destinationBotID.value = ''; draftKind.value = 'group'
     groupsGeneration++; groups.value = []; groupsPage.value = 1; groupsTotal.value = 0; editorOpen.value = false; groupsLoading.value = false; saving.value = false
     formError.value = ''; groupsError.value = ''; targetID.value = ''; chatID.value = ''; reason.value = ''; requestKey.value = ''; conflict.value = false
   }
   watch([targetID, chatID, reason, sourceBotID, destinationBotID], () => { requestKey.value = '' }, { flush: 'sync' })
   watch(botRoutes.routes, () => { requestKey.value = '' }, { deep: true, flush: 'sync' })
-  return { botRoutes, groupPurpose, changeGroupPurpose, draftKind, sourceBotID, destinationBotID, bots, botsLoading, botsError, refreshBots, editorOpen, saving, formError, conflict, groups, groupsLoading, groupsError, groupsPage, groupsTotal, loadGroups,
+  return { botOptions, botRoutes, groupPurpose, changeGroupPurpose, groupBot, changeGroupBot, draftKind, sourceBotID, destinationBotID, bots, botsLoading, botsError, refreshBots, editorOpen, saving, formError, conflict, groups, groupsLoading, groupsError, groupsPage, groupsTotal, loadGroups,
     targetID, chatID, reason, selected, valid, openEditor, persist, clear }
 }
 

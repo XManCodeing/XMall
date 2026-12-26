@@ -236,7 +236,25 @@ func (r *Store) MembershipOnly() *Store {
 
 // membershipOrderPredicate 只读取不可变快照，覆盖订单自身及其存活会员子单。
 // 普通列表取反、会员列表正向使用同一谓词，避免父单预加载泄露会员项。
-const membershipOrderPredicate = "EXISTS (SELECT 1 FROM order_items mi JOIN telegram_membership_order_item_snapshots ms ON ms.order_item_id = mi.id JOIN orders mo ON mo.id = mi.order_id WHERE mi.deleted_at IS NULL AND mo.deleted_at IS NULL AND (mo.id = orders.id OR mo.parent_id = orders.id))"
+const membershipOrderExists = `EXISTS (SELECT 1 FROM order_items mi
+	JOIN telegram_membership_order_item_snapshots ms ON ms.order_item_id = mi.id
+	JOIN orders mo ON mo.id = mi.order_id
+	WHERE mi.deleted_at IS NULL AND mo.deleted_at IS NULL AND (mo.id = orders.id OR mo.parent_id = orders.id)`
+const membershipOrderPredicate = membershipOrderExists + ")"
+
+// membershipBotScope 按购买时目标的数字 ID 精确匹配。相同实例出现多次仍只计一个付款根单。
+func membershipBotScope(query *gorm.DB, botID uint) *gorm.DB {
+	var predicate string
+	switch gormutil.DialectName(query) {
+	case "postgres", "postgresql":
+		predicate = "ms.targets::jsonb @> jsonb_build_array(jsonb_build_object('bot_instance_id', CAST(? AS bigint)))"
+	case "mysql":
+		predicate = "JSON_CONTAINS(ms.targets, JSON_OBJECT('bot_instance_id', CAST(? AS UNSIGNED)))"
+	default:
+		predicate = "EXISTS (SELECT 1 FROM json_each(ms.targets) AS target WHERE json_extract(target.value, '$.bot_instance_id') = ?)"
+	}
+	return query.Where(membershipOrderExists+" AND "+predicate+")", botID)
+}
 
 // membershipOrderScope 对 query 应用会员快照范围，返回筛选后的查询，不依赖商品当前配置。
 func membershipOrderScope(query *gorm.DB) *gorm.DB {
@@ -503,10 +521,14 @@ func (r *Store) ListAdmin(filter ordercontract.ListFilter) ([]orderdomain.Order,
 	if filter.MembershipStateFiltered {
 		query = query.Where("EXISTS (SELECT 1 FROM order_items fi JOIN orders fo ON fo.id = fi.order_id WHERE fi.deleted_at IS NULL AND fo.deleted_at IS NULL AND (fo.id = orders.id OR fo.parent_id = orders.id) AND fi.id IN ?)", filter.MembershipItemIDs)
 	}
-	if r.membershipOnly {
-		query = membershipOrderScope(query)
-	} else {
+	switch {
+	case !r.membershipOnly:
 		query = query.Where("NOT " + membershipOrderPredicate)
+	case filter.MembershipBotID != 0 && !filter.MembershipStateFiltered:
+		query = membershipBotScope(query, filter.MembershipBotID)
+	default:
+		// 组合条件由会员模块在同一个快照目标上匹配，不能跨目标拼接状态。
+		query = membershipOrderScope(query)
 	}
 
 	if filter.UserID != 0 {

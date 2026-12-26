@@ -123,9 +123,13 @@ func (handler *Handler) List(ctx *gin.Context) {
 	if !valid {
 		return
 	}
-	filter := c.ListFilter{Kind: d.Kind(ctx.Query("kind")), State: d.State(ctx.Query("state"))}
+	botID, err := ginutil.OptionalQueryID(ctx, "bot_id")
+	if err != nil {
+		fail(ctx, c.ErrInvalid)
+		return
+	}
+	filter := c.ListFilter{Kind: d.Kind(ctx.Query("kind")), State: d.State(ctx.Query("state")), BotID: botID}
 	var page c.TaskPage
-	var err error
 	if numbered {
 		page, err = handler.service.Store.ListPage(ctx.Request.Context(), filter, input)
 	} else {

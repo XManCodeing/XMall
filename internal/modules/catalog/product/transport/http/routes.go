@@ -155,7 +155,15 @@ func (h *AdminProductHandler) membershipList(c *gin.Context) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
 		return
 	}
-	products, total, err := h.membershipProducts.List(productcontract.ListFilter{OnlyMembership: true, IsActive: active, Page: page, PageSize: size, Search: c.Query("search"), CategoryID: c.Query("category_id"), WithCategory: true})
+	botID, err := ginutil.OptionalQueryID(c, "bot_instance_id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", err)
+		return
+	}
+	products, total, err := h.membershipProducts.List(productcontract.ListFilter{
+		OnlyMembership: true, MembershipBotID: botID, IsActive: active, Page: page, PageSize: size,
+		Search: c.Query("search"), CategoryID: c.Query("category_id"), WithCategory: true,
+	})
 	if err != nil {
 		ginutil.RespondError(c, response.CodeInternal, "error.product_fetch_failed", err)
 		return

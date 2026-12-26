@@ -47,6 +47,9 @@ func TestMembershipStateFiltersBeforePagination(t *testing.T) {
 		total int
 		id    uint
 	}{
+		{"bot_instance_id=31&page_size=1&page=2", 2, 1}, {"bot_instance_id=3", 0, 0},
+		{"bot_instance_id=31&rights=expired", 1, 1}, {"bot_instance_id=3&rights=expired", 0, 0},
+		{"bot_instance_id=31&user_id=8", 0, 0},
 		{"rights=none&page_size=1", 1, 5}, {"rights=expired&page_size=1", 1, 1},
 		{"rights=expired&page_size=1&page=2", 1, 0},
 		{"rights=expired&member_removal=unconfirmed&invite_cleanup=none", 1, 1},
@@ -71,7 +74,7 @@ func TestMembershipStateFiltersBeforePagination(t *testing.T) {
 			t.Fatalf("%s: %s", test.query, body)
 		}
 	}
-	for _, query := range []string{"rights=bogus", "member_removal=succeeded", "invite_cleanup=removed"} {
+	for _, query := range []string{"rights=bogus", "member_removal=succeeded", "invite_cleanup=removed", "bot_instance_id=0", "bot_instance_id=1&bot_instance_id=2"} {
 		body := membershipDetailRequest(t, router, "/admin/telegram-bot/membership/orders?"+query, true).Body.Bytes()
 		var result struct {
 			StatusCode int `json:"status_code"`

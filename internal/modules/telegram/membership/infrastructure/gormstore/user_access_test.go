@@ -348,11 +348,17 @@ func TestOrderExpiredInviteRouteEvidence(t *testing.T) {
 func TestOrderFilterRequiresSameGroup(t *testing.T) {
 	db, now := userAccessDB(t)
 	userAccessSeed(t, db, 1, 1, 1, 42, true, now)
-	if err := db.Model(&d.OrderItemSnapshot{}).Where("order_item_id = ?", 1).Updates(&d.OrderItemSnapshot{Targets: []d.SnapshotTarget{{TargetID: 1}, {TargetID: 2}}}).Error; err != nil {
+	if err := db.Model(&d.OrderItemSnapshot{}).Where("order_item_id = ?", 1).Updates(&d.OrderItemSnapshot{Targets: []d.SnapshotTarget{{TargetID: 1, BotInstanceID: 9}, {TargetID: 2, BotInstanceID: 19}}}).Error; err != nil {
 		t.Fatal(err)
 	}
 	userAccessSource(t, db, 1, 1, 1, 42, d.TermPermanent, 0, now.Add(-time.Hour))
 	userAccessSource(t, db, 1, 1, 2, 42, d.TermMonths, 1, now.AddDate(-1, 0, 0))
+	for botID, want := range map[uint]int{9: 1, 19: 0} {
+		ids, err := New(db).MatchingOrderItems(context.Background(), c.AdminOrderStateFilter{BotID: botID, Rights: "active"}, now)
+		if err != nil || len(ids) != want {
+			t.Fatalf("bot=%d matched wrong target: %v %v", botID, ids, err)
+		}
+	}
 	ids, err := New(db).MatchingOrderItems(context.Background(), c.AdminOrderStateFilter{Rights: "active", MemberRemoval: "unconfirmed"}, now)
 	if err != nil || len(ids) != 0 {
 		t.Fatalf("cross-target match: %v %v", ids, err)

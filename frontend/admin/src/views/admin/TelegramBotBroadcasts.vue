@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { AdminTelegramBroadcast } from '@/api/types'
@@ -14,6 +15,10 @@ const { t, te } = useI18n()
 const auth = useAdminAuthStore()
 const canList = computed(() => auth.hasPermission('GET:/admin/telegram-bot/broadcasts'))
 const canCreate = computed(() => auth.hasPermission('POST:/admin/telegram-bot/broadcasts'))
+const canBots = computed(() => auth.hasPermission('GET:/admin/telegram-bot/instances'))
+const botFilter = ref('')
+// 轮询与翻页只复用已提交条件，不按下拉框中尚未搜索的值切换结果。
+let appliedBot = ''
 const loading = ref(false)
 const refreshing = ref(false)
 const error = ref('')
@@ -38,7 +43,7 @@ const fetchBroadcasts = async (page = pagination.value.page, options: { silent?:
     error.value = ''
   }
   try {
-    const res = await adminAPI.getTelegramBroadcasts({ page, page_size: pagination.value.page_size })
+    const res = await adminAPI.getTelegramBroadcasts({ page, page_size: pagination.value.page_size, bot_id: appliedBot || undefined })
     if (request !== requestID) return
     if (!Array.isArray(res.data?.data)) throw new Error(t('common.api.responseMissing'))
     items.value = res.data.data
@@ -58,6 +63,19 @@ const fetchBroadcasts = async (page = pagination.value.page, options: { silent?:
     }
   }
 }
+
+function searchBroadcasts(reset = false) {
+  if (!canList.value || loading.value) return
+  if (reset) botFilter.value = ''
+  appliedBot = canBots.value ? botFilter.value : ''
+  return fetchBroadcasts(1)
+}
+
+watch(() => [auth.token, auth.isSuper, JSON.stringify(auth.permissions)], () => {
+  requestID++; appliedBot = ''; botFilter.value = ''; items.value = []; error.value = ''
+  loading.value = false; refreshing.value = false
+  pagination.value = { ...pagination.value, page: 1, total: 0, total_page: 1 }
+}, { flush: 'sync' })
 
 const formatStatus = (value: string) => {
   const keys: Record<string, string> = { pending: 'statusPending', running: 'statusRunning', completed: 'statusCompleted', failed: 'statusFailed' }
@@ -102,9 +120,6 @@ onUnmounted(() => { ++requestID; stopPolling() })
       </div>
       <div class="flex items-center gap-2">
         <Loader2 v-if="refreshing" class="h-4 w-4 animate-spin text-muted-foreground" />
-        <Button variant="outline" :disabled="loading || refreshing || !canList" @click="fetchBroadcasts(1)">
-          {{ t('admin.common.search') }}
-        </Button>
         <Button v-if="canCreate" as-child>
           <RouterLink to="/telegram-bot/broadcasts/create">
             <Send class="mr-2 h-4 w-4" />
@@ -114,6 +129,11 @@ onUnmounted(() => { ++requestID; stopPolling() })
       </div>
     </div>
     <p v-if="!canList" class="text-sm text-muted-foreground">{{ t('telegramBot.instances.forbidden') }}</p>
+    <div v-if="canList" class="flex flex-wrap items-center gap-3" :class="{ 'rounded-xl border border-border bg-card p-4 shadow-sm': canBots }">
+      <TelegramBotSelect v-if="canBots" v-model="botFilter" inline-label class="w-56" :disabled="loading" />
+      <Button variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading" @click="searchBroadcasts()">{{ t('admin.common.search') }}</Button>
+      <Button v-if="canBots" variant="outline" size="sm" class="h-9 focus-visible:ring-0" :disabled="loading" @click="searchBroadcasts(true)">{{ t('admin.common.reset') }}</Button>
+    </div>
     <div v-if="canList" class="rounded-xl border border-border bg-card overflow-x-auto">
       <Table>
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">

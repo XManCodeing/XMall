@@ -27,6 +27,7 @@ func (RefundFact) TableName() string { return "order_refund_records" }
 type ListFilter struct {
 	// MembershipItemIDs constrains root orders before COUNT/paging when MembershipStateFiltered is true.
 	MembershipItemIDs       []uint
+	MembershipBotID         uint
 	MembershipStateFiltered bool
 	Page                    int
 	PageSize                int

@@ -15,11 +15,13 @@ import (
 
 // membershipListConstraint validates HTTP dimensions and resolves item IDs before count/paging.
 // ctx is authorized; ok=false means an error response has already been written.
-func (h *AdminHandler) membershipListConstraint(ctx *gin.Context) (ids []uint, filtered, ok bool) {
+func (h *AdminHandler) membershipListConstraint(ctx *gin.Context, botID uint) (ids []uint, filtered, ok bool) {
 	filter := membership.AdminOrderStateFilter{Rights: strings.TrimSpace(ctx.Query("rights")), MemberRemoval: strings.TrimSpace(ctx.Query("member_removal")), InviteCleanup: strings.TrimSpace(ctx.Query("invite_cleanup"))}
+	// 单独筛实例由订单仓储直接查询快照，无需为全部历史订单计算权益。
 	if filter.Empty() {
 		return nil, false, true
 	}
+	filter.BotID = botID
 	if filter.Validate() != nil || h.detailSnapshots == nil {
 		ginutil.RespondError(ctx, response.CodeBadRequest, "error.bad_request", nil)
 		return nil, false, false

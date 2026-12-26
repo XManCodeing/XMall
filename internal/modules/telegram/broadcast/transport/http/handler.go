@@ -51,11 +51,14 @@ func NewAdminHandler(broadcasts AdminService) *AdminHandler {
 // List returns Telegram broadcast jobs.
 func (h *AdminHandler) List(c *gin.Context) {
 	page, pageSize := ginutil.ParsePagination(c)
+	botID, err := ginutil.OptionalQueryID(c, "bot_id")
+	if err != nil {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", broadcastapp.ErrInvalid)
+		return
+	}
+	input := broadcastapp.ListInput{Page: page, PageSize: pageSize, BotID: botID}
 
-	items, total, err := h.broadcasts.ListBroadcasts(c.Request.Context(), broadcastapp.ListInput{
-		Page:     page,
-		PageSize: pageSize,
-	})
+	items, total, err := h.broadcasts.ListBroadcasts(c.Request.Context(), input)
 	if err != nil {
 		ginutil.RespondError(c, response.CodeInternal, "error.bad_request", err)
 		return

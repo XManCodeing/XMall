@@ -7,6 +7,7 @@ import (
 )
 
 type ListFilter struct {
+	BotID    uint // Zero includes all instances and legacy broadcasts.
 	Page     int
 	PageSize int
 	// ActiveOnly selects pending/running work through the existing status index.

@@ -54,7 +54,8 @@ func RequireOrdinaryWrite(repository interface{}, productIDs []uint) error {
 // IsActive 与 OnlyActive 都是上架状态条件，分工不同：OnlyActive 是公开侧强制的
 // 「必须上架」开关；IsActive 是后台可选的三态筛选，nil 不限、true 仅已上架、false 仅已下架。
 type ListFilter struct {
-	OnlyMembership bool
+	OnlyMembership  bool
+	MembershipBotID uint // 仅会员商品列表，按目标当前绑定的机器人筛选。
 	// ExcludeMembership 仅用于普通后台列表；按扩展配置存在性排除，不按购买身份判断。
 	ExcludeMembership  bool
 	Page               int

@@ -641,7 +641,7 @@ export const adminAPI = {
   updateTelegramBotInstanceProfile: (id: number, data: { expected_version: number; display_name: string; description: Record<string, string>; cover_url: string }) =>
     api.put(`/admin/telegram-bot/instances/${id}/profile`, data),
   getTelegramBotRuntimeStatus: () => api.get('/admin/settings/telegram-bot/runtime-status'),
-  getTelegramBroadcasts: (params?: Record<string, unknown>) =>
+  getTelegramBroadcasts: (params?: { page?: number; page_size?: number; bot_id?: string }) =>
     api.get('/admin/telegram-bot/broadcasts', { params }),
   getTelegramBroadcast: (id: number) =>
     api.get(`/admin/telegram-bot/broadcasts/${id}`),

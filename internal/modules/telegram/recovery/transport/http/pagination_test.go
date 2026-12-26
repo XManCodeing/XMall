@@ -88,6 +88,36 @@ func TestNumberedPageHandlers(t *testing.T) {
 	}
 }
 
+// TestTaskBotIDFilter 验证两种分页都传递精确实例 ID，且无效参数不会退化为不限实例的查询。
+func TestTaskBotIDFilter(t *testing.T) {
+	const path = "/telegram-bot/recovery/tasks?"
+	for _, query := range []string{"page=2&page_size=10", "after_id=2&limit=10"} {
+		store := &pageStore{}
+		router := pageRouter(store, true)
+		result := httptest.NewRecorder()
+		router.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path+query, nil))
+		if result.Code != 200 || store.calls != 1 || store.filter.BotID != 0 {
+			t.Fatalf("unexpected default filter %s: %s %+v", query, result.Body, store)
+		}
+		result = httptest.NewRecorder()
+		router.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path+query+"&bot_id=9007199254740993&kind=bot_replace&state=completed", nil))
+		if result.Code != 200 || store.calls != 2 || store.filter.BotID != 9007199254740993 ||
+			store.filter.Kind != "bot_replace" || store.filter.State != "completed" || store.legacy != strings.HasPrefix(query, "after_id") {
+			t.Fatalf("lost filter %s: %s %+v", query, result.Body, store)
+		}
+		for _, invalid := range []string{
+			"bot_id", "bot_id=", "bot_id=0", "bot_id=01", "bot_id=-1", "bot_id=%2B1", "bot_id=1%20", "bot_id=1.5",
+			"bot_id=0x2", "bot_id=18446744073709551616", "bot_id=1&bot_id=2", "bot_id=%zz",
+		} {
+			result = httptest.NewRecorder()
+			router.ServeHTTP(result, httptest.NewRequest(http.MethodGet, path+query+"&"+invalid, nil))
+			if result.Code != 400 || store.calls != 2 || !strings.Contains(result.Body.String(), `"error_class":"invalid"`) {
+				t.Fatalf("accepted %s&%s: %s", query, invalid, result.Body)
+			}
+		}
+	}
+}
+
 // TestNumberedPageValidation rejects ambiguous/invalid requests and keeps authentication mandatory.
 func TestNumberedPageValidation(t *testing.T) {
 	for _, path := range []string{"/telegram-bot/recovery/tasks", "/telegram-bot/recovery/tasks/7/steps"} {

@@ -25,7 +25,7 @@ func numberedPage(query *gorm.DB, input c.PageQuery) (*c.PageInfo, error) {
 	return info, nil
 }
 
-// ListPage returns a database-counted task page using the same kind/state scope for count and rows.
+// ListPage returns a database-counted task page using the same filters for count and rows.
 // Cursor inputs are rejected rather than silently reinterpreted; errors return no partial result.
 func (s *Store) ListPage(ctx context.Context, filter c.ListFilter, input c.PageQuery) (c.TaskPage, error) {
 	page := c.TaskPage{Items: []d.Task{}}
@@ -34,13 +34,7 @@ func (s *Store) ListPage(ctx context.Context, filter c.ListFilter, input c.PageQ
 		return page, c.ErrInvalid
 	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Model(&d.Task{})
-		if filter.Kind != "" {
-			query = query.Where("kind = ?", filter.Kind)
-		}
-		if filter.State != "" {
-			query = query.Where("state = ?", filter.State)
-		}
+		query := taskListQuery(tx, filter)
 		info, countErr := numberedPage(query, input)
 		if countErr != nil {
 			return countErr

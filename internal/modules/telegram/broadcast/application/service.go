@@ -13,7 +13,10 @@ import (
 	"github.com/XManCodeing/XMall/internal/shared/jsonmap"
 )
 
-type ListInput struct{ Page, PageSize int }
+type ListInput struct {
+	BotID          uint
+	Page, PageSize int
+}
 type UserQuery struct {
 	BotID                                                  uint
 	Page, PageSize                                         int
@@ -133,7 +136,7 @@ func (s *Service) GetBroadcast(ctx context.Context, id uint) (*BroadcastDetail, 
 	return detail, nil
 }
 func (s *Service) ListBroadcasts(ctx context.Context, i ListInput) ([]broadcastdomain.Broadcast, int64, error) {
-	return s.store.List(ctx, broadcastcontract.ListFilter{Page: i.Page, PageSize: i.PageSize})
+	return s.store.List(ctx, broadcastcontract.ListFilter{BotID: i.BotID, Page: i.Page, PageSize: i.PageSize})
 }
 func (s *Service) ListTelegramUsers(q UserQuery) ([]UserItem, int64, error) {
 	if s == nil || s.users == nil || q.BotID == 0 {

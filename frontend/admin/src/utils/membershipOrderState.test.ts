@@ -1,8 +1,47 @@
 import { describe, expect, it } from 'vitest'
-import { membershipOrderFilters, membershipOrderStateKey } from './membershipOrderState'
+import { membershipOrderExpiry, membershipOrderFilters, membershipOrderStateKey, membershipStateSummary } from './membershipOrderState'
+import type { MembershipOrderGroupState } from '@/api/telegramMembership'
 import { membershipOrderStateMessages } from '@/i18n/membershipOrderState'
 import { membershipDispositionMessages } from '@/i18n/membershipDisposition'
 import { membershipRecoveryMessages } from '@/i18n/membershipRecovery'
+
+describe('membership order summaries', () => {
+  const group: MembershipOrderGroupState = {
+    item_id: 1, target_id: 2, beneficiary_telegram_id: '42', rights: 'active', permanent: false,
+    expires_at: '2027-03-01T00:00:00Z', member_removed: false, member_removal: 'none', invite_cleanup: 'not_required',
+  }
+  it('keeps single and absent states compact and counts each purchased target independently', () => {
+    expect(membershipStateSummary('rights', [])).toMatchObject({ status: 'unconfirmed', suffix: '' })
+    expect(membershipStateSummary('rights', [group])).toMatchObject({ status: 'active', suffix: '' })
+    const groups = [group, { ...group, item_id: 2 }]
+    expect(membershipStateSummary('rights', groups)).toMatchObject({ status: 'active', suffix: ' 2/2' })
+    expect(membershipStateSummary('member_removal', groups)).toMatchObject({ status: 'none', suffix: '' })
+    expect(membershipStateSummary('invite_cleanup', groups)).toMatchObject({ status: 'not_required', suffix: '' })
+    for (const rights of ['expired', 'revoked']) {
+      expect(membershipStateSummary('rights', groups.map(row => ({ ...row, rights })))).toMatchObject({ status: rights, suffix: ' 2/2' })
+    }
+  })
+  it('normalizes unsupported evidence and prioritizes failures regardless of target order', () => {
+    const groups = [
+      { ...group, member_removal: 'removed', invite_cleanup: 'succeeded' },
+      { ...group, target_id: 3, rights: 'future', member_removal: 'unknown', invite_cleanup: '' },
+      { ...group, target_id: 4, rights: 'expired', member_removal: 'failed', invite_cleanup: 'failed' },
+    ]
+    for (const rows of [groups, [...groups].reverse()]) {
+      expect(membershipStateSummary('rights', rows)).toMatchObject({ status: 'partial', label: 'membershipOrderState.active', suffix: ' 1/3' })
+      expect(membershipStateSummary('member_removal', rows)).toMatchObject({ status: 'failed', suffix: ' 1/3' })
+      expect(membershipStateSummary('invite_cleanup', rows)).toMatchObject({ status: 'failed', suffix: ' 1/3' })
+    }
+    expect(membershipStateSummary('invite_cleanup', groups.slice(0, 2))).toMatchObject({ status: 'unconfirmed', suffix: ' 1/2' })
+  })
+  it('uses the nearest active expiry or the last expired date, not an old date for an active permanent target', () => {
+    const past = { ...group, rights: 'expired', expires_at: '2026-01-01T00:00:00Z' }
+    const soon = { ...group, expires_at: '2027-01-01T08:00:00+08:00' }
+    expect(membershipOrderExpiry([past, group, soon, { ...group, expires_at: 'invalid' }])?.toISOString()).toBe('2027-01-01T00:00:00.000Z')
+    expect(membershipOrderExpiry([past, { ...group, permanent: true }])).toBeUndefined()
+    expect(membershipOrderExpiry([past, { ...past, expires_at: '2025-05-01' }])?.toISOString()).toBe('2026-01-01T00:00:00.000Z')
+  })
+})
 
 describe('membership evidence vocabulary', () => {
   it('exposes only supported aggregate filter enums, not raw operation states', () => {

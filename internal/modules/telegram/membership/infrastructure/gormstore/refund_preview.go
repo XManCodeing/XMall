@@ -91,6 +91,11 @@ func enqueueRefundExecutions(tx *gorm.DB, target uint, beneficiary int64, at tim
 // OrderStates reads all authorized snapshot targets without side effects or live product settings.
 // itemIDs are preauthorized; at is the observation clock. All facts share one read transaction.
 func (store *Store) OrderStates(ctx context.Context, itemIDs []uint, at time.Time) ([]c.AdminOrderGroupState, error) {
+	return store.orderStates(ctx, itemIDs, 0, at)
+}
+
+// 实例与权益条件必须作用于同一购买目标，不能用当前群绑定或其他目标的状态代替。
+func (store *Store) orderStates(ctx context.Context, itemIDs []uint, botID uint, at time.Time) ([]c.AdminOrderGroupState, error) {
 	rows := []c.AdminOrderGroupState{}
 	if len(itemIDs) == 0 {
 		return rows, nil
@@ -106,6 +111,9 @@ func (store *Store) OrderStates(ctx context.Context, itemIDs []uint, at time.Tim
 		}
 		for _, snapshot := range snapshots {
 			for _, target := range snapshot.Targets {
+				if botID != 0 && target.BotInstanceID != botID {
+					continue
+				}
 				row := c.AdminOrderGroupState{ItemID: snapshot.OrderItemID, TargetID: target.TargetID, BeneficiaryTelegramID: strconv.FormatInt(snapshot.BeneficiaryTelegramID, 10), Rights: "unconfirmed", MemberRemoval: "unconfirmed", InviteCleanup: "unconfirmed"}
 				if err := orderGroupRights(tx, snapshot, &row, at); err != nil {
 					return err
@@ -224,7 +232,7 @@ func (store *Store) MatchingOrderItems(ctx context.Context, filter c.AdminOrderS
 	if err := store.db.WithContext(ctx).Model(&d.OrderItemSnapshot{}).Order("order_item_id").Pluck("order_item_id", &itemIDs).Error; err != nil {
 		return nil, err
 	}
-	rows, err := store.OrderStates(ctx, itemIDs, at)
+	rows, err := store.orderStates(ctx, itemIDs, filter.BotID, at)
 	if err != nil {
 		return nil, err
 	}
