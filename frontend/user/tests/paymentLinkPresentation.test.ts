@@ -67,6 +67,39 @@ test('default payment views present open-link actions as primary buttons', () =>
   }
 })
 
+// Completed order states keep the header return link without restoring the payment controls.
+test('Orbit removes the duplicate terminal-state return button while preserving the payment visibility guard', () => {
+  const source = readFileSync(join(userSourceRoot, 'templates', 'orbit', 'Payment.vue'), 'utf8')
+  const header = source.match(/<header\b[\s\S]*?<\/header>/)?.[0]
+  assert.ok(header, 'Orbit should retain its payment header')
+  assert.match(header, /:to="backLink"[\s\S]*?payment\.backToOrders/)
+  assert.equal((source.match(/<router-link :to="backLink"/g) || []).length, 1)
+  assert.doesNotMatch(source, /class="flex justify-end"><Button as-child/)
+  assert.match(source, /<div v-if="showResultView \|\| \(!orderExpired && !orderCanceled\)" class="grid items-start/)
+})
+
+// Guard Orbit's shared action row and feedback placement; actual viewport sizing is verified in the browser.
+test('Orbit keeps payment-link actions side by side with theme-aware primary and secondary buttons', () => {
+  const source = readFileSync(join(userSourceRoot, 'templates', 'orbit', 'Payment.vue'), 'utf8')
+  const actions = source.match(/<div class="orbit-payment-link-actions\b([\s\S]*?)<\/div>/)?.[1]
+  assert.ok(actions, 'Orbit should have one shared payment-link action row')
+  assert.match(actions, /flex items-stretch gap-2/)
+  assert.match(actions, /'justify-center': showQRCode/)
+  assert.doesNotMatch(actions, /flex-col|flex-wrap|role="status"/)
+
+  for (const [handler, variant] of [['handleOpenPayLink', 'default'], ['handleCopyPayLink', 'outline']]) {
+    const attributes = actions.match(new RegExp(`<Button\\b([^>]*@click="${handler}"[^>]*)>`))?.[1]
+    assert.ok(attributes, `${handler} should stay inside the shared row`)
+    assert.ok(attributes.includes(`variant="${variant}"`))
+    for (const utility of ['h-auto', 'min-h-11', 'min-w-0', 'flex-1', 'whitespace-normal', 'rounded-xl', 'sm:flex-none']) {
+      assert.ok(attributes.includes(utility), `${handler} should retain ${utility} for narrow screens and long labels`)
+    }
+  }
+  assert.match(source, /<p v-if="copied && paymentResult.pay_url" role="status"/)
+  assert.match(source, /<p v-if="openedPayWindow" role="status"/)
+  assert.match(source, /<p v-if="showTelegramPayHint"/)
+})
+
 test('default payment view presents copy-link actions as outlined secondary buttons', () => {
   const source = readFileSync(defaultPaymentView, 'utf8')
   const template = source.match(/<template>([\s\S]*?)<\/template>/)?.[1]

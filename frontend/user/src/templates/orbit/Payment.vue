@@ -82,8 +82,7 @@ onBeforeRouteLeave(to => {
         <p v-if="order.expires_at" class="mt-3 text-xs text-muted-foreground">{{ t('payment.expiresAt') }}：{{ formatDate(order.expires_at) }}</p>
         <p v-if="pollingActive" role="status" class="mt-2 text-xs text-muted-foreground">{{ t('payment.pollingHint') }}</p>
       </section>
-      <div v-if="!showResultView && (orderExpired || orderCanceled)" class="flex justify-end"><Button as-child variant="secondary" class="min-h-11 rounded-xl"><router-link :to="backLink">{{ t('payment.backToOrders') }}</router-link></Button></div>
-      <div v-else class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div v-if="showResultView || (!orderExpired && !orderCanceled)" class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div class="min-w-0 space-y-6">
           <section v-if="!showResultView" class="orbit-card rounded-[20px] border bg-card p-5 sm:p-6">
             <h2 class="mb-4 text-lg font-semibold">{{ t('payment.channelTitle') }}</h2>
@@ -117,12 +116,22 @@ onBeforeRouteLeave(to => {
               <div v-for="item in cryptoPaymentDetails" :key="item.key" class="space-y-1"><p class="text-xs text-muted-foreground">{{ item.label }}</p><p class="break-all text-sm font-medium">{{ item.value }} <span v-if="item.detail" class="font-normal text-muted-foreground">({{ item.detail }})</span></p></div>
               <div v-if="cryptoWalletAddress" class="flex flex-wrap items-center gap-2"><Button variant="outline" class="min-h-11 rounded-xl" @click="handleCopyWalletAddress">{{ t('payment.copyWalletAddress') }}</Button><span v-if="walletAddressCopied" role="status" class="text-xs text-success">{{ t('payment.copied') }}</span></div>
             </div>
-            <div v-if="showPayLink || (showResultView && !showQRCode)" class="mt-5 space-y-3">
-              <Button type="button" variant="default" class="min-h-11 rounded-xl" @click="handleOpenPayLink"><ExternalLink class="h-4 w-4" />{{ t('payment.openPayLink') }}</Button>
-              <p v-if="openedPayWindow" role="status" class="text-xs text-success">{{ payLinkOpenedTip }}</p>
-              <p v-if="showTelegramPayHint" class="text-xs text-muted-foreground">{{ t('payment.telegramExternalHint') }}</p>
+            <div v-if="showPayLink || (showResultView && !showQRCode) || paymentResult.pay_url" class="mt-5 space-y-3" :class="{ 'text-center': showQRCode }">
+              <!-- Keep both actions in one row on narrow screens; feedback stays below without shifting either button. -->
+              <div class="orbit-payment-link-actions flex items-stretch gap-2" :class="{ 'justify-center': showQRCode }">
+                <Button v-if="showPayLink || (showResultView && !showQRCode)" type="button" variant="default" class="h-auto min-h-11 min-w-0 flex-1 whitespace-normal rounded-xl px-3 sm:flex-none sm:px-4" @click="handleOpenPayLink">
+                  <ExternalLink class="h-4 w-4" aria-hidden="true" /><span class="min-w-0 break-words">{{ t('payment.openPayLink') }}</span>
+                </Button>
+                <Button v-if="paymentResult.pay_url" type="button" variant="outline" class="h-auto min-h-11 min-w-0 flex-1 whitespace-normal rounded-xl px-3 sm:flex-none sm:px-4" @click="handleCopyPayLink">
+                  <Copy class="h-4 w-4" aria-hidden="true" /><span class="min-w-0 break-words">{{ t('payment.copyPayLink') }}</span>
+                </Button>
+              </div>
+              <p v-if="copied && paymentResult.pay_url" role="status" class="text-xs text-success">{{ t('payment.copied') }}</p>
+              <template v-if="showPayLink || (showResultView && !showQRCode)">
+                <p v-if="openedPayWindow" role="status" class="text-xs text-success">{{ payLinkOpenedTip }}</p>
+                <p v-if="showTelegramPayHint" class="text-xs text-muted-foreground">{{ t('payment.telegramExternalHint') }}</p>
+              </template>
             </div>
-            <div v-if="paymentResult.pay_url" class="mt-3 flex flex-wrap items-center gap-2"><Button type="button" variant="outline" class="min-h-11 rounded-xl" @click="handleCopyPayLink"><Copy class="h-4 w-4" />{{ t('payment.copyPayLink') }}</Button><span v-if="copied" role="status" class="text-xs text-success">{{ t('payment.copied') }}</span></div>
             <p v-if="paymentResult.expires_at" class="mt-4 text-xs text-muted-foreground">{{ t('payment.expiresAt') }}：{{ formatDate(paymentResult.expires_at) }}</p>
           </section>
           <section v-if="orderItems.length" class="orbit-card rounded-[20px] border bg-card p-5 sm:p-6">
