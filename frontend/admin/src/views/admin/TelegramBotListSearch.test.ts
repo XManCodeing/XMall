@@ -43,6 +43,8 @@ describe('Telegram list searches', () => {
     ] } } })
     mount(Status); await flush()
     expect(root.querySelector('thead')?.className).toContain('bg-muted/40')
+    expect(root.querySelector('thead')?.textContent).not.toContain('telegramBot.instances.version')
+    expect(root.querySelector('tbody')?.textContent).not.toContain('1 / 1')
     expect(root.querySelector('th:last-child')?.className).toContain('text-right')
     const actions = root.querySelector('tbody tr td:last-child')!
     expect(actions.className).toContain('px-6 py-4 text-right')
@@ -80,6 +82,7 @@ describe('Telegram list searches', () => {
     mocks.bots.mockResolvedValue({ data: { data: { items: [] } } })
     mocks.deliveries.mockResolvedValue({ data: { data: { items: [], total: 40 } } })
     const state = mount(Status); await flush()
+    expect(root.querySelector('tbody td')?.getAttribute('colspan')).toBe(String(root.querySelectorAll('thead th').length))
     await state.loadDeliveries({ id: 7 }, 2); await flush()
     expect(state.page).toBe(2)
     const dialog = document.querySelector('[role="dialog"]')!

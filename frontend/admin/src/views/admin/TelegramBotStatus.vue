@@ -78,7 +78,7 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
     <div v-if="canList" class="rounded-xl border border-border bg-card overflow-x-auto">
       <Table class="min-w-[1080px]">
         <TableHeader class="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground"><TableRow>
-          <TableHead class="px-6 py-3">{{ t('telegramBot.instances.bot') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.token') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.desiredState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.actualState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.version') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.status.lastSeenAt') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.backlog') }}</TableHead><TableHead class="px-6 py-3 text-right">{{ t('telegramBot.instances.actions') }}</TableHead>
+          <TableHead class="px-6 py-3">{{ t('telegramBot.instances.bot') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.token') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.desiredState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.actualState') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.status.lastSeenAt') }}</TableHead><TableHead class="px-6 py-3">{{ t('telegramBot.instances.backlog') }}</TableHead><TableHead class="px-6 py-3 text-right">{{ t('telegramBot.instances.actions') }}</TableHead>
         </TableRow></TableHeader>
         <TableBody class="divide-y divide-border">
           <TableRow v-for="item in visibleInstances" :key="item.id" class="hover:bg-muted/30">
@@ -86,7 +86,6 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
             <TableCell class="px-6 py-4">{{ t(item.token_set ? 'telegramBot.instances.tokenSet' : 'telegramBot.instances.tokenMissing') }}</TableCell>
             <TableCell class="px-6 py-4">{{ t(item.enabled ? 'telegramBot.instances.desiredRunning' : 'telegramBot.instances.desiredStopped') }}</TableCell>
             <TableCell class="px-6 py-4"><Badge :variant="botStateVariant(item, now)" class="rounded-full whitespace-nowrap"><span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />{{ stateLabel(botState(item, now)) }}</Badge></TableCell>
-            <TableCell class="px-6 py-4 font-mono whitespace-nowrap">{{ item.applied_version }} / {{ item.version }}</TableCell>
             <TableCell class="px-6 py-4 whitespace-nowrap text-muted-foreground">{{ item.last_seen_at ? formatDate(item.last_seen_at) : '-' }}</TableCell>
             <TableCell class="px-6 py-4 whitespace-nowrap">{{ item.backlog ?? '-' }} / {{ item.unknown ?? '-' }}</TableCell>
             <TableCell class="min-w-[240px] px-6 py-4 text-right"><div class="flex flex-wrap items-center justify-end gap-2">
@@ -96,7 +95,7 @@ async function loadDeliveries(item: BotInstance, nextPage = 1) {
               <Button v-if="can('GET', item.id, '/deliveries')" size="sm" variant="outline" @click="loadDeliveries(item)" :title="t('telegramBot.instances.deliveries')" :aria-label="t('telegramBot.instances.deliveries')">{{ t('tableAction.deliveries') }}</Button>
             </div></TableCell>
           </TableRow>
-          <TableRow v-if="!visibleInstances.length && !loading && !refreshError"><TableCell :colspan="8" class="px-6 py-8 text-center text-muted-foreground">{{ t('telegramBot.instances.empty') }}</TableCell></TableRow>
+          <TableRow v-if="!visibleInstances.length && !loading && !refreshError"><TableCell :colspan="7" class="px-6 py-8 text-center text-muted-foreground">{{ t('telegramBot.instances.empty') }}</TableCell></TableRow>
         </TableBody>
       </Table>
     </div>
