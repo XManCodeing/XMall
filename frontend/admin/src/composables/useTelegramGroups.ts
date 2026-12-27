@@ -71,6 +71,7 @@ export function useTelegramGroups() {
   const enableProof = ref('')
   let enableRequest = 0
   const saving = ref(false)
+  const togglingID = ref<number | null>(null)
   const checkingID = ref<number | null>(null)
   const now = ref(Date.now())
   let listRequest = 0
@@ -218,8 +219,37 @@ export function useTelegramGroups() {
     } catch (err) { if (!disposed) { formError.value = message(err); conflict.value = groupErrorKey(err) === 'conflict' }; return false }
     finally { if (!disposed) saving.value = false }
   }
+  /** Inline changes save the current route only. The PATCH handler probes every enable. */
+  function canToggleGroup(item: TelegramGroup) {
+    return canList.value && can('PATCH', `/${item.id}`) && !item.recovery_task_id
+      && !loading.value && !saving.value && !item.checking && checkingID.value === null
+  }
+  async function toggleGroup(item: TelegramGroup, enabled: boolean) {
+    if (disposed || !canToggleGroup(item) || enabled === item.enabled) return
+    saving.value = true; togglingID.value = item.id
+    try {
+      const res = await telegramGroupsAPI.patch(item.id, { ...groupInput(item), enabled })
+      if (disposed) return
+      const saved: GroupDetail = res.data.data
+      if (saved?.id !== item.id || typeof saved.enabled !== 'boolean' || (!enabled && saved.enabled)) {
+        notifyErrorOnce(null, t('common.api.responseMissing'))
+        void load(); return
+      }
+      const index = items.value.indexOf(item)
+      if (index !== -1) items.value[index] = saved
+      if (detail.value?.id === item.id) detail.value = saved
+      if (saved.enable_rejected || (enabled && !saved.enabled)) notifyInfo(enableFailure(saved))
+      else notifySuccess(t('telegramBot.groups.saved'))
+    } catch (err) {
+      if (disposed) return
+      notifyErrorOnce(err, message(err))
+      if (groupErrorKey(err) === 'conflict' || (err as { resultUnknown?: boolean })?.resultUnknown) void load()
+    } finally {
+      togglingID.value = null; saving.value = false
+    }
+  }
   async function check(item: TelegramGroup) {
-    if (checkingID.value !== null || item.checking || !can('POST', `/${item.id}/check`)) return
+    if (saving.value || checkingID.value !== null || item.checking || !can('POST', `/${item.id}/check`)) return
     checkingID.value = item.id; detailError.value = ''; error.value = ''
     const selectedDetail = detailRequest
     try {
@@ -241,6 +271,6 @@ export function useTelegramGroups() {
   }
   return { can, canList, items, page, pageSize, total, botFilter, purposeFilter, loading, error, load, validFilter, search, resetFilters,
     detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
-    enableChecking, enableNotice, toggleEnabled,
+    enableChecking, enableNotice, toggleEnabled, togglingID, canToggleGroup, toggleGroup,
     saving, checkingID, now, routeChanged, canEnable, valid, openEditor, reloadEditor, save, check }
 }

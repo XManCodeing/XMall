@@ -2,6 +2,7 @@
 import ListPagination from '@/components/ListPagination.vue'
 import { membershipStatusVariant } from '@/utils/membershipStatus'
 import { onMounted, ref } from 'vue'
+import { LoaderCircle } from 'lucide-vue-next'
 import SupportGroupBinding from './components/SupportGroupBinding.vue'
 import SupportPolicyDialog from './components/SupportPolicyDialog.vue'
 import { useAdminAuthStore } from '@/stores/auth'
@@ -42,7 +43,7 @@ const bindingBusy = ref(false)
 const bindingRevision = ref(0)
 const { can, canList, items, page, pageSize, total, botFilter, purposeFilter, loading, error, load, validFilter, search, resetFilters,
   detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
-  saving, checkingID, now, enableChecking, enableNotice, toggleEnabled, valid, openEditor, reloadEditor, save, check } = useTelegramGroups()
+  saving, checkingID, togglingID, canToggleGroup, toggleGroup, now, enableChecking, enableNotice, toggleEnabled, valid, openEditor, reloadEditor, save, check } = useTelegramGroups()
 const { instances, refresh, refreshError: instanceError, loading: instancesLoading, canList: canListInstances } = useTelegramBotInstances()
 const label = (value: string) => te(`telegramBot.groups.values.${value}`) ? t(`telegramBot.groups.values.${value}`) : value || '—'
 const targetLabel = (item: TelegramGroup) => {
@@ -66,16 +67,16 @@ onMounted(() => { void load(); void refresh() })
     <p v-if="!canList" class="text-muted-foreground">{{ t('telegramBot.groups.forbidden') }}</p>
     <div v-if="canList" data-guide="groups-filter" class="flex items-end gap-3">
       <div class="w-56 space-y-2"><Label>{{ t('telegramBot.groups.instance') }}</Label>
-        <TelegramBotSelect v-model="botFilter" :disabled="loading || bindingBusy" />
+        <TelegramBotSelect v-model="botFilter" :disabled="loading || bindingBusy || saving" />
       </div>
       <div class="w-48 space-y-2"><Label>{{ t('telegramBot.groups.purpose') }}</Label>
-        <Select v-model="purposeFilter" :disabled="loading || bindingBusy"><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+        <Select v-model="purposeFilter" :disabled="loading || bindingBusy || saving"><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
           <SelectItem value="all">{{ t('telegramBot.groups.all') }}</SelectItem><SelectItem value="support">{{ label('support') }}</SelectItem><SelectItem value="membership">{{ label('membership') }}</SelectItem>
         </SelectContent></Select>
       </div>
       <div class="flex gap-2">
-        <Button variant="outline" :disabled="loading || bindingBusy || !validFilter" @click="search">{{ t('admin.common.search') }}</Button>
-        <Button variant="outline" :disabled="loading || bindingBusy" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
+        <Button variant="outline" :disabled="loading || bindingBusy || saving || !validFilter" @click="search">{{ t('admin.common.search') }}</Button>
+        <Button variant="outline" :disabled="loading || bindingBusy || saving" @click="resetFilters">{{ t('admin.common.reset') }}</Button>
       </div>
       <Button v-if="can('POST')" data-guide="groups-create" class="ml-auto" :disabled="saving || bindingBusy" @click="openEditor()">{{ t('telegramBot.groups.create') }}</Button>
     </div>
@@ -86,7 +87,19 @@ onMounted(() => { void load(); void refresh() })
       </TableRow></TableHeader><TableBody class="divide-y divide-border">
         <TableRow v-for="item in items" :key="item.id" class="hover:bg-muted/30">
           <TableCell class="px-6 py-4"><p class="font-medium">{{ item.name }}</p><p class="text-xs text-muted-foreground">{{ targetLabel(item) }}</p></TableCell>
-          <TableCell class="px-6 py-4">{{ label(item.purpose) }}</TableCell><TableCell class="px-6 py-4">{{ item.bot_instance_id }}</TableCell><TableCell class="px-6 py-4 font-mono">{{ item.telegram_chat_id }}</TableCell><TableCell class="px-6 py-4"><Badge :variant="membershipStatusVariant(item.enabled ? 'active' : 'inactive')">{{ yesNo(item.enabled) }}</Badge></TableCell>
+          <TableCell class="px-6 py-4">{{ label(item.purpose) }}</TableCell><TableCell class="px-6 py-4">{{ item.bot_instance_id }}</TableCell><TableCell class="px-6 py-4 font-mono">{{ item.telegram_chat_id }}</TableCell>
+          <TableCell class="px-6 py-4">
+            <Switch
+              class="align-middle focus-visible:border-transparent focus-visible:ring-0 focus-visible:scale-110"
+              :model-value="item.enabled" :disabled="bindingBusy || !canToggleGroup(item)"
+              :aria-label="`${t('telegramBot.groups.enabled')} · ${item.name}`" :aria-busy="togglingID === item.id"
+              @update:model-value="enabled => toggleGroup(item, enabled)"
+            >
+              <template #thumb>
+                <LoaderCircle v-if="togglingID === item.id" class="size-4 animate-spin text-foreground" :class="{ 'dark:text-background': !item.enabled }" aria-hidden="true" />
+              </template>
+            </Switch>
+          </TableCell>
           <TableCell class="px-6 py-4">
             <SupportGroupBinding v-if="item.purpose === 'support'" :group="item" :now="now" :revision="bindingRevision" :disabled="bindingBusy || saving || loading" @busy="bindingBusy = $event" @saved="bindingRevision++" />
             <span v-else>—</span>
@@ -95,14 +108,14 @@ onMounted(() => { void load(); void refresh() })
           <TableCell class="px-6 py-4">{{ date(item.observation.last_success_at) }}</TableCell>
           <TableCell class="px-6 py-4 text-right"><div data-guide="groups-actions" class="flex flex-wrap items-center justify-end gap-2">
             <Button v-if="canPolicy(item)" size="sm" variant="outline" :disabled="saving || loading || bindingBusy" :title="t('telegramSupportSettings.dialogTitle')" :aria-label="t('telegramSupportSettings.dialogTitle')" @click="openPolicy(item)">{{ t('telegramSupportSettings.settingsEntry') }}</Button>
-            <Button v-if="can('GET', `/${item.id}`)" size="sm" variant="outline" @click="showDetail(item.id)" :title="t('telegramBot.groups.detail')" :aria-label="t('telegramBot.groups.detail')">{{ t('tableAction.detail') }}</Button>
+            <Button v-if="can('GET', `/${item.id}`)" size="sm" variant="outline" :disabled="togglingID === item.id" @click="showDetail(item.id)" :title="t('telegramBot.groups.detail')" :aria-label="t('telegramBot.groups.detail')">{{ t('tableAction.detail') }}</Button>
             <Button v-if="can('PATCH', `/${item.id}`)" size="sm" variant="outline" :disabled="saving || loading || bindingBusy" @click="openEditor(item)" :title="t('telegramBot.groups.edit')" :aria-label="t('telegramBot.groups.edit')">{{ t('admin.common.edit') }}</Button>
-            <Button v-if="can('POST', `/${item.id}/check`)" size="sm" variant="outline" :disabled="checkingID !== null || item.checking || loading" @click="check(item)" :title="t('telegramBot.groups.check')" :aria-label="t('telegramBot.groups.check')" :aria-busy="checkingID === item.id">{{ t(checkingID === item.id ? 'tableAction.checking' : 'tableAction.check') }}</Button>
+            <Button v-if="can('POST', `/${item.id}/check`)" size="sm" variant="outline" :disabled="saving || checkingID !== null || item.checking || loading" @click="check(item)" :title="t('telegramBot.groups.check')" :aria-label="t('telegramBot.groups.check')" :aria-busy="checkingID === item.id">{{ t(checkingID === item.id ? 'tableAction.checking' : 'tableAction.check') }}</Button>
           </div></TableCell>
         </TableRow>
         <TableRow v-if="!items.length && !loading && !error"><TableCell :colspan="9" class="px-6 py-8 text-center text-muted-foreground">{{ t('telegramBot.instances.empty') }}</TableCell></TableRow>
       </TableBody></Table>
-      <ListPagination always-show :page="page" :page-size="pageSize" :page-size-options="[10, 20, 50, 100]" :total="total" :total-page="Math.ceil(total / pageSize)" :loading="loading" :disabled="bindingBusy || !validFilter" @change-page="load" @change-page-size="size => { pageSize = size; load(1) }" />
+      <ListPagination always-show :page="page" :page-size="pageSize" :page-size-options="[10, 20, 50, 100]" :total="total" :total-page="Math.ceil(total / pageSize)" :loading="loading" :disabled="bindingBusy || saving || !validFilter" @change-page="load" @change-page-size="size => { pageSize = size; load(1) }" />
     </div>
 
     <SupportPolicyDialog v-if="policyBot" :key="policyBot.id" :botID="policyBot.id" :bot-label="policyBot.label" @close="policyBot = null" />

@@ -29,6 +29,42 @@ beforeEach(() => {
 })
 afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); vi.useRealTimers() })
 describe('group CAS and capability UI', () => {
+  it('keeps inline enable off on rejection and uses the returned version on retry', async () => {
+    const m = model(); await m.load()
+    mocks.patch.mockResolvedValueOnce({ data: { data: { ...item, enable_rejected: true, missing_capabilities: ['can_invite_users'], version: 5 } } })
+    await m.toggleGroup(m.items.value[0]!, true)
+    expect(m.items.value[0]).toMatchObject({ enabled: false, version: 5, missing_capabilities: ['can_invite_users'] })
+    expect(mocks.info).toHaveBeenCalledWith('telegramBot.groups.enableDenied')
+    expect(mocks.success).not.toHaveBeenCalled()
+    mocks.patch.mockRejectedValueOnce({ response: { status: 409 } })
+    await m.toggleGroup(m.items.value[0]!, true)
+    expect(mocks.patch).toHaveBeenLastCalledWith(1, expect.objectContaining({ expected_version: 5, enabled: true }))
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    expect(m.togglingID.value).toBeNull(); expect(m.saving.value).toBe(false)
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
+  it('guards inline toggles against missing permissions, recovery, checks and redundant writes', async () => {
+    const m = model(); await m.load()
+    await m.toggleGroup(item, false)
+    await m.toggleGroup({ ...item, recovery_task_id: 1 }, true)
+    await m.toggleGroup({ ...item, checking: true }, true)
+    mocks.denied = ['PATCH:/admin/telegram-bot/groups/1']
+    await m.toggleGroup(item, true)
+    expect(mocks.patch).not.toHaveBeenCalled()
+  })
+  it('keeps the last saved state after a failed disable and never retries an uncertain write', async () => {
+    const m = model(); m.items.value = [{ ...item, enabled: true }]
+    mocks.patch.mockRejectedValueOnce({ response: { status: 403 } })
+    await m.toggleGroup(m.items.value[0]!, false)
+    expect(m.items.value[0]?.enabled).toBe(true)
+    expect(mocks.list).not.toHaveBeenCalled()
+    mocks.patch.mockRejectedValueOnce({ resultUnknown: true })
+    await m.toggleGroup(m.items.value[0]!, false)
+    expect(mocks.patch).toHaveBeenCalledTimes(2)
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    expect(m.items.value[0]?.enabled).toBe(false)
+    expect(mocks.success).not.toHaveBeenCalled()
+  })
   it('checks new-group toggles without saving and honors final disabled response', async () => {
     const m = model(); m.openEditor()
     await m.toggleEnabled(true); expect(m.enableNotice.value).toBe('telegramBot.groups.enableIncomplete')
