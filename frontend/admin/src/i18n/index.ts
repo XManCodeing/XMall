@@ -17,7 +17,7 @@ import { telegramSupportSettingsMessages } from './telegramSupportSettings'
 import { membershipRecoveryMessages } from './membershipRecovery'
 const messages = {
   'zh-CN': {
-    tableAction: { roles: '角色', detail: '详情', receipt: '补单', refund: '退款', recover: '恢复', dispose: '处置', users: '用户', fulfill: '交付', complete: '完成', update: '更新', primary: '主域', paid: '打款', configure: '配置', resolve: '处理', markup: '加价', check: '检测', checking: '检测', deliveries: '投递', retry: '重试', rotate: '换密', test: '测试', testing: '测试', content: '正文', ping: '探测', pinging: '探测', reconcile: '核对', refresh_member: '刷新', rebuild: '重建', review: '核查', review_join: '核查', create: '邀请', approve: '批准', decline: '拒绝', revoke: '撤销' },
+    tableAction: { enable: '启用', roles: '角色', detail: '详情', receipt: '补单', refund: '退款', recover: '恢复', dispose: '处置', users: '用户', fulfill: '交付', complete: '完成', update: '更新', primary: '主域', paid: '打款', configure: '配置', resolve: '处理', markup: '加价', check: '检测', checking: '检测', deliveries: '投递', retry: '重试', rotate: '换密', test: '测试', testing: '测试', content: '正文', ping: '探测', pinging: '探测', reconcile: '核对', refresh_member: '刷新', rebuild: '重建', review: '核查', review_join: '核查', create: '邀请', approve: '批准', decline: '拒绝', revoke: '撤销' },
     membershipGuide: membershipGuideMessages['zh-CN'],
     membershipPageGuide: membershipPageGuideMessages['zh-CN'],
     adminTabs: adminTabsMessages['zh-CN'],
@@ -4532,7 +4532,7 @@ const messages = {
     },
   },
   'zh-TW': {
-    tableAction: { roles: '角色', detail: '詳情', receipt: '補單', refund: '退款', recover: '恢復', dispose: '處置', users: '用戶', fulfill: '交付', complete: '完成', update: '更新', primary: '主域', paid: '打款', configure: '配置', resolve: '處理', markup: '加價', check: '檢測', checking: '檢測', deliveries: '投遞', retry: '重試', rotate: '換密', test: '測試', testing: '測試', content: '正文', ping: '探測', pinging: '探測', reconcile: '核對', refresh_member: '刷新', rebuild: '重建', review: '核查', review_join: '核查', create: '邀請', approve: '批准', decline: '拒絕', revoke: '撤銷' },
+    tableAction: { enable: '啟用', roles: '角色', detail: '詳情', receipt: '補單', refund: '退款', recover: '恢復', dispose: '處置', users: '用戶', fulfill: '交付', complete: '完成', update: '更新', primary: '主域', paid: '打款', configure: '配置', resolve: '處理', markup: '加價', check: '檢測', checking: '檢測', deliveries: '投遞', retry: '重試', rotate: '換密', test: '測試', testing: '測試', content: '正文', ping: '探測', pinging: '探測', reconcile: '核對', refresh_member: '刷新', rebuild: '重建', review: '核查', review_join: '核查', create: '邀請', approve: '批准', decline: '拒絕', revoke: '撤銷' },
     membershipGuide: membershipGuideMessages['zh-TW'],
     membershipPageGuide: membershipPageGuideMessages['zh-TW'],
     adminTabs: adminTabsMessages['zh-TW'],
@@ -9047,7 +9047,7 @@ const messages = {
     },
   },
   'en-US': {
-    tableAction: { roles: 'Roles', detail: 'Details', receipt: 'Record payment', refund: 'Refund', recover: 'Recover', dispose: 'Dispose', users: 'Users', fulfill: 'Fulfill', complete: 'Complete', update: 'Update', primary: 'Set primary', paid: 'Mark paid', configure: 'Configure', resolve: 'Resolve', markup: 'Reprice', check: 'Check', checking: 'Checking', deliveries: 'Deliveries', retry: 'Retry', rotate: 'Rotate token', test: 'Test', testing: 'Testing', content: 'Content', ping: 'Ping', pinging: 'Pinging', reconcile: 'Reconcile', refresh_member: 'Refresh', rebuild: 'Rebuild', review: 'Review', review_join: 'Review', create: 'Invite', approve: 'Approve', decline: 'Decline', revoke: 'Revoke' },
+    tableAction: { enable: 'Enable', roles: 'Roles', detail: 'Details', receipt: 'Record payment', refund: 'Refund', recover: 'Recover', dispose: 'Dispose', users: 'Users', fulfill: 'Fulfill', complete: 'Complete', update: 'Update', primary: 'Set primary', paid: 'Mark paid', configure: 'Configure', resolve: 'Resolve', markup: 'Reprice', check: 'Check', checking: 'Checking', deliveries: 'Deliveries', retry: 'Retry', rotate: 'Rotate token', test: 'Test', testing: 'Testing', content: 'Content', ping: 'Ping', pinging: 'Pinging', reconcile: 'Reconcile', refresh_member: 'Refresh', rebuild: 'Rebuild', review: 'Review', review_join: 'Review', create: 'Invite', approve: 'Approve', decline: 'Decline', revoke: 'Revoke' },
     membershipGuide: membershipGuideMessages['en-US'],
     membershipPageGuide: membershipPageGuideMessages['en-US'],
     adminTabs: adminTabsMessages.en,

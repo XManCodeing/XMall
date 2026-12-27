@@ -121,6 +121,34 @@ describe('Telegram group product-table styling', () => {
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(mocks.modules).not.toHaveBeenCalled()
   })
+  it.each(['group', 'channel'])('enables a %s from row actions and shares the switch request state', async target_kind => {
+    const item = { id: 8, name: 'Members', target_kind, purpose: 'membership', bot_instance_id: 2,
+      telegram_chat_id: '-100123', enabled: false, version: 4, route_version: 3, checking: false,
+      observation: { state: 'unknown', error_class: '' } }
+    mocks.list.mockResolvedValue({ data: { data: { items: [item], total: 1, page: 1 } } })
+    let finish!: (value: unknown) => void
+    mocks.patch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    root = document.createElement('div'); document.body.append(root)
+    app = createApp(Groups)
+    app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: {} }))
+    app.mount(root); await flush()
+    const button = () => root!.querySelector<HTMLButtonElement>('td:last-child button[aria-label="tableAction.enable · Members"]')
+    const toggle = root.querySelector<HTMLButtonElement>('tbody td:nth-child(5) [role="switch"]')!
+    button()!.click(); toggle.click(); await flush()
+    expect(mocks.patch).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({ enabled: true, expected_version: 4, expected_route_version: 3 }))
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(button()!.disabled).toBe(true)
+    expect(button()!.getAttribute('aria-busy')).toBe('true')
+    expect(toggle.disabled).toBe(true)
+    finish({ data: { data: { ...item, enabled: false, enable_rejected: true, version: 5 } } }); await flush()
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(button()!.disabled).toBe(false)
+    mocks.patch.mockResolvedValueOnce({ data: { data: { ...item, enabled: true, version: 6 } } })
+    button()!.click(); await flush()
+    expect(mocks.patch).toHaveBeenLastCalledWith(8, expect.objectContaining({ enabled: true, expected_version: 5 }))
+    expect(button()).toBeNull()
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
   it('omits the new-group name field while preserving existing editable names', async () => {
     mocks.list.mockResolvedValue({ data: { data: { items: [], total: 0, page: 1 } } })
     root = document.createElement('div'); document.body.append(root)
@@ -189,14 +217,18 @@ describe('Telegram group product-table styling', () => {
     expect(table.querySelector('td:last-child')?.classList.contains('text-right')).toBe(true)
     expect(table.querySelector('td:last-child > div')?.className).toBe('flex flex-wrap items-center justify-end gap-2')
     const actions = [...table.querySelectorAll<HTMLButtonElement>('td:last-child button')]
-    expect(actions).toHaveLength(3)
+    expect(actions).toHaveLength(4)
     for (const action of actions) {
       expect(action.classList.contains('border-input')).toBe(true)
       expect(action.classList.contains('h-8')).toBe(true)
     }
-    expect(actions[2]!.disabled).toBe(true)
-    actions[2]!.click(); expect(mocks.check).not.toHaveBeenCalled()
-    actions[0]!.click(); await flush()
+    const [enable, detail, , check] = actions
+    expect(enable!.textContent).toBe('tableAction.enable')
+    expect(enable!.disabled).toBe(true)
+    enable!.click(); expect(mocks.patch).not.toHaveBeenCalled()
+    expect(check!.disabled).toBe(true)
+    check!.click(); expect(mocks.check).not.toHaveBeenCalled()
+    detail!.click(); await flush()
     expect(mocks.get).toHaveBeenCalledWith(1)
     const detailTables = document.querySelectorAll<HTMLTableElement>('[role="dialog"] table')
     expect(detailTables).toHaveLength(2)
