@@ -109,6 +109,12 @@ func (m *Manager) Start(ctx context.Context) error {
 	if err := m.acquire(); err != nil {
 		return err
 	}
+	// 刚完成替换或回滚的旧进程不能再次执行升级。否则第二次尝试即使
+	// 预演失败也会清掉待重启状态，成功还会覆盖唯一的可恢复备份。
+	if m.Snapshot().RestartRequired {
+		m.releaseBusy()
+		return ErrUpdateInProgress
+	}
 
 	execPath := c.ExecPath
 	if execPath == "" {
@@ -202,13 +208,28 @@ func (m *Manager) run(release *version.Release, execPath string, unlock func()) 
 	m.running = false
 	if err != nil {
 		m.state.Status = StatusFailed
-		m.state.Error = err.Error()
+		m.state.Error = publicUpdateError(m.state.Stage, err)
 		return
 	}
 	m.state.Status = StatusSucceeded
 	m.state.Stage = StageDone
 	m.state.Percent = 100
 	m.state.RestartRequired = true
+}
+
+// 轮询状态不能暴露归档内容、底层路径、签名下载链接或候选输出。
+func publicUpdateError(stage Stage, err error) string {
+	var block *version.PreviewBlock
+	if errors.As(err, &block) {
+		return block.Error()
+	}
+	for _, safe := range []error{ErrAssetNotFound, ErrChecksumMismatch, errPreviewUnsupported, errPreviewTimeout,
+		errPreviewExecution, errPreviewContext, errPreviewConfirmation, version.ErrPreviewInvalid, version.ErrPreviewMismatch, version.ErrPreviewBlocked} {
+		if errors.Is(err, safe) {
+			return safe.Error()
+		}
+	}
+	return fmt.Sprintf("update failed during %s", stage)
 }
 
 func (m *Manager) report(stage Stage, percent int) {

@@ -6,19 +6,175 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"reflect"
+	"sort"
+	"strings"
+	"time"
+
+	repair "github.com/XManCodeing/XMall/internal/bootstrap/telegramrepair"
+	support "github.com/XManCodeing/XMall/internal/bootstrap/telegramsupportrecovery"
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	gd "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
+	groupapi "github.com/XManCodeing/XMall/internal/modules/telegram/groups/infrastructure/botapi"
 	routes "github.com/XManCodeing/XMall/internal/modules/telegram/groups/infrastructure/gormstore"
 	app "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/application/botreplacement"
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/domain"
 	tasks "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/infrastructure/gormstore"
+	runtimeapp "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/application"
+	runtime "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
+	botapi "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/infrastructure/botapi"
 	bots "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/infrastructure/gormstore"
+	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"gorm.io/gorm"
-	"reflect"
-	"sort"
-	"time"
+	"gorm.io/gorm/clause"
 )
+
+// Repairs authorizes each action independently. Writes leave the parent fenced for resume.
+type Repairs struct {
+	DB        *gorm.DB
+	Manager   *runtimeapp.Manager
+	Leases    runtime.Leaser
+	Authorize func(context.Context, uint, string, string, bool) error
+}
+
+var _ c.RepairManagement = (*Repairs)(nil)
+
+func (r *Repairs) authorize(ctx context.Context, taskID, actor uint, method, action string) error {
+	if r == nil || r.DB == nil || actor == 0 || taskID == 0 || r.Authorize == nil {
+		return c.ErrInvalid
+	}
+	return r.Authorize(ctx, actor, "/admin/telegram-bot/recovery/tasks/:id/"+action, method, true)
+}
+
+func (r *Repairs) RepairItems(ctx context.Context, taskID, actor uint) ([]c.RepairItem, error) {
+	if err := r.authorize(ctx, taskID, actor, "GET", "repair-items"); err != nil {
+		return nil, err
+	}
+	detail, err := tasks.New(r.DB).Get(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Task.Kind != d.BotReplace {
+		return nil, c.ErrStale
+	}
+	switch detail.Task.State {
+	case d.AwaitingConfirmation, d.Fencing:
+		return repair.DrainGaps(ctx, r.DB, taskID)
+	case d.Recovering:
+		if detail.Task.ConfirmedAt == nil {
+			return nil, c.ErrStale
+		}
+		items, err := support.SupportItems(ctx, r.DB, detail)
+		if err != nil {
+			return nil, err
+		}
+		panels, err := repair.PanelItems(r.DB.WithContext(ctx), detail, r.Manager)
+		if err != nil {
+			return nil, err
+		}
+		return append(items, panels...), nil
+	default:
+		return nil, c.ErrStale
+	}
+}
+
+// Lock the current task before touching either Bot or a delivery/session. Both
+// explicit waivers and automatic expiry require the same post-switch inventory.
+func repairTask(ctx context.Context, tx *gorm.DB, id uint, version uint64) (*c.Detail, error) {
+	query := tx.Model(&d.Task{}).Where("id = ? AND kind = ? AND state = ? AND confirmed_at IS NOT NULL", id, d.BotReplace, d.Recovering)
+	if version != 0 {
+		query = query.Where("version = ?", version)
+	}
+	if err := dblock.Row(query, "version", c.ErrStale); err != nil {
+		return nil, err
+	}
+	if version == 0 {
+		var task d.Task
+		if err := tx.Select("version").First(&task, id).Error; err != nil {
+			return nil, err
+		}
+		version = task.Version
+	}
+	detail, err := ownedTask(ctx, tx, id, version)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Task.State != d.Recovering || detail.Task.ConfirmedAt == nil {
+		return nil, c.ErrStale
+	}
+	if err := checkModules(tx, detail.Snapshot, true); err != nil {
+		return nil, err
+	}
+	return detail, nil
+}
+
+// Authorization stays outside SQL because the permission store uses the process pool.
+func (r *Repairs) Repair(ctx context.Context, taskID, actor uint, action string, input c.RepairInput) error {
+	if !repair.Valid(input) {
+		return c.ErrInvalid
+	}
+	var id uint
+	var decision string
+	switch action {
+	case "drain-attestations":
+		if input.BotID == 0 || input.SessionID != 0 || input.DeliveryID != 0 {
+			return c.ErrInvalid
+		}
+	case "archive-support":
+		if input.SessionID == 0 || input.DeliveryID != 0 || input.BotID != 0 {
+			return c.ErrInvalid
+		}
+		id, decision = input.SessionID, "archive_support"
+	case "waive-panel":
+		if input.DeliveryID == 0 || input.SessionID != 0 || input.BotID != 0 {
+			return c.ErrInvalid
+		}
+		id, decision = input.DeliveryID, "waive_panel"
+	default:
+		return c.ErrInvalid
+	}
+	if err := r.authorize(ctx, taskID, actor, "POST", action); err != nil {
+		return err
+	}
+	if action == "drain-attestations" {
+		return repair.AttestDrain(ctx, r.DB, r.Leases, taskID, actor, input)
+	}
+	return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		detail, err := repairTask(ctx, tx, taskID, input.ExpectedVersion)
+		if err != nil {
+			return err
+		}
+		if done, err := repair.Replay(tx, detail, actor, decision, id, input); err != nil || done {
+			return err
+		}
+		if decision == "archive_support" {
+			return support.ArchiveSupport(ctx, tx, detail, actor, input)
+		}
+		return repair.WaivePanel(tx, detail, r.Manager, actor, input)
+	})
+}
+
+func (r *Repairs) SupersedeExpired(ctx context.Context, request app.ModuleRequest) error {
+	if err := r.authorize(ctx, request.TaskID, request.ActorID, "POST", "resume"); err != nil {
+		return err
+	}
+	return r.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		detail, err := repairTask(ctx, tx, request.TaskID, 0)
+		if err != nil {
+			return err
+		}
+		// Both snapshots come from the stored task. Do not normalize only one
+		// side: pre-channel group routes omit target_kind in both copies.
+		if !reflect.DeepEqual(request.Snapshot, detail.Snapshot) {
+			return c.ErrStale
+		}
+		if err := repair.QuarantineAbandoned(tx, detail); err != nil {
+			return err
+		}
+		return repair.SupersedeExpired(tx, detail, r.Manager, request.ActorID)
+	})
+}
 
 // ownedTask rechecks exact parent version and real drain proofs using the transaction handle.
 // Scope cardinality and all source module versions are checked before each route mutation.
@@ -30,17 +186,19 @@ func ownedTask(ctx context.Context, tx *gorm.DB, id uint, version uint64) (*c.De
 	if detail.Task.Kind != d.BotReplace || detail.Task.Version != version || (detail.Task.State != d.Switching && detail.Task.State != d.Recovering) {
 		return nil, c.ErrStale
 	}
-	for _, fence := range fences(id, detail.Snapshot) {
+	for _, fence := range repair.Fences(id, detail.Snapshot) {
 		if err := bots.New(tx).RecoveryDrained(ctx, fence); err != nil {
 			return nil, err
 		}
 	}
-	destination, err := bots.New(tx).Get(ctx, detail.Snapshot.New.BotID)
-	if err != nil {
-		return nil, err
-	}
-	if destination.Enabled || destination.TelegramID != detail.Snapshot.New.TelegramID || destination.Mode != "internal" {
-		return nil, c.ErrStale
+	for _, endpoint := range []d.Endpoint{detail.Snapshot.Old, detail.Snapshot.New} {
+		instance, err := bots.New(tx).Get(ctx, endpoint.BotID)
+		if err != nil {
+			return nil, err
+		}
+		if endpoint.TelegramID <= 0 || instance.TelegramID != endpoint.TelegramID || instance.Mode != "internal" || (endpoint.BotID == detail.Snapshot.New.BotID && instance.Enabled) {
+			return nil, c.ErrStale
+		}
 	}
 	var slots []d.ScopeSlot
 	if err := tx.Where("task_id = ?", id).Find(&slots).Error; err != nil {
@@ -81,11 +239,54 @@ func ownedTask(ctx context.Context, tx *gorm.DB, id uint, version uint64) (*c.De
 	return detail, nil
 }
 
+// VerifyDestination keeps getMe even when no getChat/getChatMember calls are needed.
+// Reuse the production probe's cipher and HTTP options, never expose the token to application.
+func (backend *Backend) VerifyDestination(ctx context.Context, id uint, version uint64, probe groups.RecoveryProber) error {
+	adapter, ok := probe.(*groupapi.Adapter)
+	if !ok || adapter == nil || adapter.Cipher == nil {
+		return app.ErrContinuationRequired
+	}
+	var encrypted string
+	var expected int64
+	check := func(tx *gorm.DB) error {
+		detail, err := ownedTask(ctx, tx, id, version)
+		if err != nil {
+			return err
+		}
+		if len(detail.Snapshot.BotRoutes) != 0 {
+			return c.ErrStale
+		}
+		destination, err := bots.New(tx).Get(ctx, detail.Snapshot.New.BotID)
+		if err != nil {
+			return err
+		}
+		if expected != 0 && (destination.TelegramID != expected || destination.TokenCipher != encrypted) {
+			return c.ErrStale
+		}
+		encrypted, expected = destination.TokenCipher, destination.TelegramID
+		return nil
+	}
+	if err := backend.db.WithContext(ctx).Transaction(check); err != nil {
+		return err
+	}
+	token, err := adapter.Cipher.Open(encrypted)
+	if err != nil || token == "" {
+		return groups.ErrCapability
+	}
+	identity, err := (botapi.Adapter{Options: adapter.Options}).Identity(ctx, token)
+	if err != nil || identity.ID != expected {
+		return groups.ErrCapability
+	}
+	return backend.db.WithContext(ctx).Transaction(check)
+}
+
 // checkModules compares exact source/destination configuration sets, not only enabled rows.
 // moved=true validates retired source and copied target intent after the atomic move.
 func checkModules(tx *gorm.DB, snapshot d.Snapshot, moved bool) error {
 	var rows []gd.ModuleConfig
-	if err := tx.Where("bot_instance_id IN ?", []uint{snapshot.Old.BotID, snapshot.New.BotID}).Order("partition ASC").Find(&rows).Error; err != nil {
+	if err := tx.Where("bot_instance_id IN ?", []uint{snapshot.Old.BotID, snapshot.New.BotID}).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "partition"}}).
+		Find(&rows).Error; err != nil {
 		return err
 	}
 	source, destination := []d.BotModule{}, []d.BotModule{}
@@ -173,7 +374,10 @@ func (backend *Backend) MoveModules(ctx context.Context, id uint, version uint64
 			}
 		}
 		for _, module := range detail.Snapshot.BotModules {
-			update := tx.Model(&gd.ModuleConfig{}).Where("bot_instance_id = ? AND partition = ? AND version = ?", detail.Snapshot.Old.BotID, module.Partition, module.Version).Updates(map[string]any{"version": module.Version + 1, "enabled": false, "target_id": 0})
+			update := tx.Model(&gd.ModuleConfig{}).
+				Where("bot_instance_id = ? AND version = ?", detail.Snapshot.Old.BotID, module.Version).
+				Where(clause.Eq{Column: clause.Column{Name: "partition"}, Value: module.Partition}).
+				Updates(map[string]any{"version": module.Version + 1, "enabled": false, "target_id": 0})
 			if update.Error != nil {
 				return update.Error
 			}
@@ -217,7 +421,7 @@ func (backend *Backend) Observe(ctx context.Context, id uint, version uint64, in
 
 // RecordModuleProof records only positive, module-specific receipts; remaining/unknown never succeeds.
 func (backend *Backend) RecordModuleProof(ctx context.Context, id uint, version uint64, proof app.ModuleProof) error {
-	if (proof.Module != "membership" && proof.Module != "support") || proof.Receipt == "" || len(proof.Receipt) > 128 || !proof.LocalComplete || proof.Remaining != 0 || proof.Unknown != 0 {
+	if (proof.Module != "membership" && proof.Module != "support") || strings.TrimSpace(proof.Receipt) == "" || len(proof.Receipt) > 128 || !proof.LocalComplete || proof.Remaining != 0 || proof.Unknown != 0 {
 		return c.ErrInvalid
 	}
 	return backend.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -267,17 +471,20 @@ func (backend *Backend) Finalize(ctx context.Context, id uint, version uint64) (
 			return err
 		}
 		store := tasks.New(tx)
+		var previous string
 		for _, module := range []string{"membership", "support"} {
 			var proof d.Step
-			if err := tx.Where("task_id = ? AND business_key = ? AND state = ?", id, "bot.module."+module, d.StepSucceeded).Take(&proof).Error; err != nil {
+			key := "bot.module." + module
+			if err := tx.Where("task_id = ? AND business_key = ? AND operation = ? AND state = ?", id, key, key, d.StepSucceeded).Take(&proof).Error; err != nil {
 				return c.ErrStale
 			}
+			digest, err := hex.DecodeString(proof.ResultCode)
+			if err != nil || len(digest) != sha256.Size || proof.ResultCode == previous {
+				return c.ErrStale
+			}
+			previous = proof.ResultCode
 		}
 		for _, route := range detail.Snapshot.BotRoutes {
-			var proof d.Step
-			if err := tx.Where("task_id = ? AND business_key = ? AND state = ?", id, "bot.module."+route.Purpose, d.StepSucceeded).Take(&proof).Error; err != nil {
-				return c.ErrStale
-			}
 			target, err := routes.New(tx).Get(ctx, route.TargetID)
 			if err != nil {
 				return err
@@ -287,7 +494,7 @@ func (backend *Backend) Finalize(ctx context.Context, id uint, version uint64) (
 				return err
 			}
 		}
-		if err := bots.New(tx).ReleaseRecovery(ctx, fences(id, detail.Snapshot)[1]); err != nil {
+		if err := bots.New(tx).ReleaseRecovery(ctx, repair.Fences(id, detail.Snapshot)[1]); err != nil {
 			return err
 		}
 		if err := receipt(ctx, store, id, "bot.destination_released_disabled"); err != nil {

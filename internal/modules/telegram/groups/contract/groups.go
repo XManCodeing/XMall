@@ -28,6 +28,11 @@ type Input struct {
 	ExpectedVersion      uint64 `json:"expected_version"`
 	ExpectedRouteVersion uint64 `json:"expected_route_version"`
 }
+
+// ModuleShop is the storefront duty. It has no target group and defaults to
+// enabled when no row exists; saving it disabled makes the bot support-only.
+const ModuleShop = "shop"
+
 type ModuleInput struct {
 	Partition       string `json:"partition"`
 	ExpectedVersion uint64 `json:"expected_version"`

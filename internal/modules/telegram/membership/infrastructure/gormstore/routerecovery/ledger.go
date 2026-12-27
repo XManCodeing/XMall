@@ -92,9 +92,29 @@ func ledgerScope(tx *gorm.DB, request scanRequest, at time.Time, identity int64,
 	return nil
 }
 
-// scanDeliveries conservatively inventories all Bot panel deliveries because invitation
-// references live inside encrypted payloads. Without a typed runtime reconciliation proof,
-// unresolved panel deliveries cannot be safely attributed away from membership.
+// panelState is shared by target scans and the targetless inventory. A waiver
+// resolves only this task's evidence; it cannot change the platform outcome.
+func panelState(tx *gorm.DB, request scanRequest, id uint, status string) (string, error) {
+	switch status {
+	case "sent", "failed", "superseded":
+		return "resolved", nil
+	case "pending", "retry":
+		return "remaining", nil
+	case "unknown":
+		if request.OldBotID != request.NewBotID && request.panelDecision != nil {
+			ok, err := request.panelDecision(tx, request.TaskID, request.OldBotID, request.NewBotID, id)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				return "resolved", nil
+			}
+		}
+	}
+	return "unknown", nil
+}
+
+// scanDeliveries inventories every panel for every target, including previous unknown evidence.
 func scanDeliveries(tx *gorm.DB, request scanRequest, at time.Time) error {
 	var rows []struct {
 		ID     uint
@@ -104,12 +124,9 @@ func scanDeliveries(tx *gorm.DB, request scanRequest, at time.Time) error {
 		return err
 	}
 	for _, row := range rows {
-		state := "unknown"
-		switch row.Status {
-		case "sent", "failed", "superseded":
-			state = "resolved"
-		case "pending", "retry":
-			state = "remaining"
+		state, err := panelState(tx, request, row.ID, row.Status)
+		if err != nil {
+			return err
 		}
 		if err := record(tx, request, at, Evidence{Kind: "delivery", Reference: fmt.Sprint(row.ID), State: state}); err != nil {
 			return err

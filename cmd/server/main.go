@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/XManCodeing/XMall/internal/cache"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +14,8 @@ import (
 	"github.com/XManCodeing/XMall/internal/admincmd"
 	"github.com/XManCodeing/XMall/internal/app"
 	databasemigrations "github.com/XManCodeing/XMall/internal/bootstrap/database/migrations"
+	"github.com/XManCodeing/XMall/internal/bootstrap/database/preview"
+	"github.com/XManCodeing/XMall/internal/cache"
 	"github.com/XManCodeing/XMall/internal/config"
 	"github.com/XManCodeing/XMall/internal/constants"
 	"github.com/XManCodeing/XMall/internal/logger"
@@ -49,6 +51,12 @@ func main() {
 		return
 	}
 
+	// 候选程序由持有升级锁的旧进程调用。所有预演和参数错误均在启动锁前退出。
+	opts, code := dispatchServer(os.Args[1:], os.Stdout, os.Stderr, config.LoadForStartup)
+	if opts == nil {
+		os.Exit(code)
+	}
+
 	// 正常服务启动要尽可能早地与 CLI/HTTP 回滚争同一把跨进程锁。
 	// 若回滚已经把磁盘二进制换回旧版本，当前这个已加载进内存的新进程必须
 	// 在加载配置、连接数据库和执行迁移之前退出，等待 systemd 拉起旧版本。
@@ -74,8 +82,11 @@ func main() {
 	}
 	defer startupGuard.Release()
 
-	// 加载配置
-	cfg := config.Load()
+	cfg, err := config.LoadForStartup()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "无法加载启动配置：", err)
+		os.Exit(1)
+	}
 	logger.Init(cfg.Server.Mode, cfg.Log.ToLoggerOptions())
 	stdLog := logger.StdLogger()
 
@@ -107,6 +118,14 @@ func main() {
 		stdLog.Printf("警告: web.admin_path 仍为默认 /admin，建议修改为不易猜测的路径以降低自动化扫描风险")
 	}
 
+	// API、worker、合并模式使用同一只读闸门；检查失败不初始化可写连接、不写升级标记。
+	report, err := preview.Check(context.Background(), cfg.Database.Driver, cfg.Database.DSN, preview.Options{
+		ConfirmFile: opts.confirmFile, AllowInstall: allowFirstInstall(),
+	})
+	if err != nil || !report.Ready {
+		stdLog.Fatalf("数据库迁移前置检查未通过：%s", strings.Join(report.Blockers, ", "))
+	}
+
 	// 自动创建数据目录（fullstack 二进制小白部署免去手动 mkdir）
 	for _, dir := range []string{"db", "uploads", "logs"} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -124,19 +143,18 @@ func main() {
 		stdLog.Fatalf("数据库初始化失败: %v", err)
 	}
 
-	// 在第一条迁移 SQL 之前先持久化 migration_started。若迁移部分成功后报错，
-	// 后续 CLI 回滚也必须要求 --force，不能把“没有完整启动”误判成“数据库没动过”。
-	// startupGuard 从加载配置前就持有跨进程锁，整个迁移期间 CLI/HTTP 回滚都会被拒绝。
-	if err := startupGuard.MarkMigrationStarted(); err != nil {
-		stdLog.Printf("记录数据库迁移开始状态失败，已拒绝继续启动: %v", err)
-		printUpdateStateRecoveryHint()
-		os.Exit(1)
-	}
-
-	// 先检查持久迁移版本；只有未完成的版本才执行结构与数据迁移。
+	// 先在迁移锁内复核启动预演，再持久化 migration_started，最后才允许建账本或迁移。
+	// 标记失败须先退出迁移锁，不能在回调中 os.Exit 跳过回滚和释放锁。
 	migrationStarted := time.Now()
 	stdLog.Printf("数据库迁移检查开始；首次建立版本记录可能较慢，完成前 HTTP 服务尚未监听")
-	if err := databasemigrations.AutoMigrate(); err != nil {
+	err = databasemigrations.MigrateForStartup(report, func() error {
+		if err := startupGuard.MarkMigrationStarted(); err != nil {
+			printUpdateStateRecoveryHint()
+			return fmt.Errorf("记录数据库迁移开始状态失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		stdLog.Fatalf("数据库迁移失败（耗时 %s）: %v", time.Since(migrationStarted).Round(time.Millisecond), err)
 	}
 	stdLog.Printf("数据库迁移检查完成（耗时 %s），继续初始化服务", time.Since(migrationStarted).Round(time.Millisecond))
@@ -164,16 +182,11 @@ func main() {
 	}
 	startupGuard.Release()
 
-	// 解析命令行参数
-	var mode string
-	flag.StringVar(&mode, "mode", app.ModeAll, "启动模式: all (默认), api, worker")
-	flag.Parse()
-
 	if err := app.Run(app.Options{
 		Config:  cfg,
 		Logger:  logger.S(),
 		Signals: []os.Signal{syscall.SIGINT, syscall.SIGTERM},
-		Mode:    mode,
+		Mode:    opts.mode,
 	}); err != nil {
 		if selfupdate.RestartRequested() {
 			stdLog.Fatalf("重启收尾失败，未执行 exec；服务可能已停止，请手动重启，不自动回滚: %v", err)

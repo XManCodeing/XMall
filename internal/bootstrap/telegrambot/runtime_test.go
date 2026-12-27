@@ -482,6 +482,59 @@ func TestShopMembershipInvalidTerms(t *testing.T) {
 	}
 }
 
+type dutyStub struct{ only map[uint]bool }
+
+func (s dutyStub) SupportOnly(_ context.Context, bot uint) (bool, error) { return s.only[bot], nil }
+
+type dutyShop struct {
+	dispatchShop
+	ready []bool
+}
+
+func (s *dutyShop) HandleSupportOnly(_ context.Context, _ uint, _ rt.Update, ready bool) ([]rt.Message, error) {
+	s.ready = append(s.ready, ready)
+	return nil, nil
+}
+
+func TestUpdateDispatcherSupportOnly(t *testing.T) {
+	ctx := context.Background()
+	shop, support := &dutyShop{}, &dispatchModule{enabled: true}
+	d := NewUpdateDispatcher(shop, &dispatchLegacy{}, UpdateModules{Support: support, Duties: dutyStub{only: map[uint]bool{2: true}}})
+	private := func(text, data string) rt.Update {
+		u := rt.Update{ID: 1, UserID: 11, ChatID: 11, Private: true, Text: text, CallbackData: data}
+		if data != "" {
+			u.CallbackID = "callback"
+		}
+		return u
+	}
+	send := func(bot uint, u rt.Update) {
+		t.Helper()
+		if _, err := d.Handle(ctx, bot, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []rt.Update{private("/start", ""), private("/start product", ""), private("", "s:a:1:0")} {
+		send(2, u)
+	}
+	if len(shop.updates) != 0 || len(shop.ready) != 3 || !shop.ready[0] {
+		t.Fatalf("storefront reached: %+v %v", shop.updates, shop.ready)
+	}
+	send(2, private("question", ""))
+	if len(support.updates) != 1 {
+		t.Fatal("consultation lost")
+	}
+	support.enabled = false
+	send(2, private("question", ""))
+	if len(shop.updates) != 0 || len(shop.ready) != 4 || shop.ready[3] {
+		t.Fatal("outage fell back to the storefront")
+	}
+	send(1, private("/start", ""))
+	send(1, private("", "s:a:1:0"))
+	if len(shop.updates) != 2 || len(shop.ready) != 4 {
+		t.Fatal("ordinary bot stopped selling")
+	}
+}
+
 func TestUpdateDispatcherRouting(t *testing.T) {
 	ctx := context.Background()
 	shop, legacy, support := &dispatchShop{}, &dispatchLegacy{}, &dispatchModule{enabled: true}

@@ -1,6 +1,8 @@
 import { api, type ApiResponse } from './client'
 
 export type GroupPurpose = 'support' | 'membership'
+/** `shop` is the storefront duty and never has a target group. */
+export type ModulePartition = GroupPurpose | 'shop'
 export interface GroupInput {
   name: string
   purpose: GroupPurpose
@@ -64,7 +66,7 @@ export interface GroupModule {
   configured_enabled: boolean
   effective_enabled: boolean
   bot_instance_id: number
-  partition: GroupPurpose
+  partition: ModulePartition
   version: number
   enabled: boolean
   target_id: number
@@ -72,7 +74,7 @@ export interface GroupModule {
   updated_at: string
 }
 export interface ModuleInput {
-  partition: GroupPurpose
+  partition: ModulePartition
   expected_version: number
   enabled: boolean
   target_id: number

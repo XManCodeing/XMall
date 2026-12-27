@@ -50,15 +50,6 @@ var (
 	ErrNotSupported = errors.New("self-update not supported in current environment")
 )
 
-// allowedDownloadHosts 限定下载源。GitHub 的 release 附件下载会从 api/github.com
-// 302 到 objects.githubusercontent.com，两者都要放行，除此之外一律拒绝——
-// 即便 GitHub API 返回被篡改，也不会把二进制换成任意第三方主机上的内容。
-var allowedDownloadHosts = map[string]bool{
-	"github.com":                           true,
-	"objects.githubusercontent.com":        true,
-	"release-assets.githubusercontent.com": true,
-}
-
 // Updater 执行下载、校验与二进制替换
 type Updater struct {
 	repository string
@@ -110,11 +101,20 @@ func (u *Updater) applyLocked(ctx context.Context, release *version.Release, exe
 		}
 	}
 
-	archiveURL, checksumURL, assetName, err := selectAssets(release.Assets)
+	prefix := archivePrefix
+	if release.Preview.TargetSchema == 53 {
+		// 跨库候选必须让旧版 xmall_ 匹配器看不到。即便它被误设为 latest，
+		// 旧程序也拿不到可安装包，而新版同样不能走 latest 直装。
+		prefix = nextArchivePrefix
+	}
+	archiveURL, checksumURL, assetName, err := selectAssets(release.Assets, prefix)
 	if err != nil {
 		return err
 	}
 
+	if assetName != prefix+release.TagName+PlatformAssetSuffix() {
+		return ErrAssetNotFound
+	}
 	if checksumURL == "" {
 		return errors.New("checksums.txt not found in release assets")
 	}
@@ -137,19 +137,27 @@ func (u *Updater) applyLocked(ctx context.Context, release *version.Release, exe
 	}
 
 	report(StageVerifying, 0)
-	if err := u.verifyChecksum(ctx, archivePath, assetName, checksumURL); err != nil {
+	if err := u.verifyChecksum(ctx, archivePath, assetName, checksumURL, release.ChecksumsSHA256); err != nil {
 		return err
 	}
 
 	report(StageExtracting, 0)
 	newBinary := filepath.Join(tempDir, binaryName+".new")
-	if err := extractBinary(archivePath, newBinary); err != nil {
+	if err := extractBinary(archivePath, newBinary, release); err != nil {
 		return fmt.Errorf("extract binary: %w", err)
 	}
 	if err := os.Chmod(newBinary, 0o755); err != nil {
 		return fmt.Errorf("chmod new binary: %w", err)
 	}
 
+	// 复用后台已有的校验阶段，不发送旧 UI 未知的状态枚举。
+	report(StageVerifying, 100)
+	if err := previewCandidate(ctx, newBinary, release); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return errPreviewTimeout
+	}
 	report(StageSwapping, 0)
 	if err := swapBinary(execPath, newBinary); err != nil {
 		return err
@@ -261,10 +269,13 @@ func swapBinary(execPath, newBinary string) error {
 
 // archivePrefix 归档文件名前缀。发行版里同时存在 xmall-other_* 等其它归档，
 // 只按平台后缀匹配会选错文件，必须连项目名一起限定。
-const archivePrefix = binaryName + "_"
+const (
+	archivePrefix     = version.TransitionArchivePrefix
+	nextArchivePrefix = version.NextArchivePrefix
+)
 
 // selectAssets 从发行版附件中挑出当前平台的归档与校验和文件
-func selectAssets(assets []version.Asset) (archiveURL, checksumURL, assetName string, err error) {
+func selectAssets(assets []version.Asset, prefix string) (archiveURL, checksumURL, assetName string, err error) {
 	suffix := PlatformAssetSuffix()
 	for _, a := range assets {
 		switch {
@@ -273,7 +284,7 @@ func selectAssets(assets []version.Asset) (archiveURL, checksumURL, assetName st
 				return "", "", "", errors.New("ambiguous checksum assets")
 			}
 			checksumURL = a.DownloadURL
-		case strings.HasPrefix(a.Name, archivePrefix) && strings.HasSuffix(a.Name, suffix):
+		case strings.HasPrefix(a.Name, prefix) && strings.HasSuffix(a.Name, suffix):
 			if archiveURL != "" {
 				return "", "", "", errors.New("ambiguous platform assets")
 			}
@@ -281,7 +292,7 @@ func selectAssets(assets []version.Asset) (archiveURL, checksumURL, assetName st
 		}
 	}
 	if archiveURL == "" {
-		return "", "", "", fmt.Errorf("%w: %s%s", ErrAssetNotFound, archivePrefix, suffix)
+		return "", "", "", fmt.Errorf("%w: %s%s", ErrAssetNotFound, prefix, suffix)
 	}
 	return archiveURL, checksumURL, assetName, nil
 }
@@ -299,16 +310,7 @@ func isChecksumAsset(name string) bool {
 
 // validateDownloadURL 校验下载地址协议与主机白名单
 func validateDownloadURL(u *url.URL) error {
-	if u.Scheme != "https" {
-		return fmt.Errorf("refuse non-https download url: %s", u.Scheme)
-	}
-	if u.User != nil || u.Host != u.Hostname() || u.Fragment != "" {
-		return errors.New("download URL must not contain credentials, a port or fragment")
-	}
-	if !allowedDownloadHosts[u.Hostname()] {
-		return fmt.Errorf("refuse download from untrusted host: %s", u.Hostname())
-	}
-	return nil
+	return version.ValidateDownloadURL(u)
 }
 
 // download 拉取 rawURL 到 dest，限制最大体积并按 Content-Length 回调进度
@@ -397,7 +399,7 @@ func copyWithProgress(dst io.Writer, src io.Reader, total int64, onProgress func
 // verifyChecksum 用发行版的 checksums.txt 校验归档 sha256。
 // 校验和只能检测内容损坏，不是签名；不能抵御发布仓库同时替换附件和校验文件。
 // 发行来源的信任仍依赖显式配置的仓库及 HTTPS。
-func (u *Updater) verifyChecksum(ctx context.Context, filePath, assetName, checksumURL string) error {
+func (u *Updater) verifyChecksum(ctx context.Context, filePath, assetName, checksumURL, checksumsSHA256 string) error {
 	if err := version.ValidateRepository(u.repository); err != nil {
 		return err
 	}
@@ -424,9 +426,18 @@ func (u *Updater) verifyChecksum(ctx context.Context, filePath, assetName, check
 		return fmt.Errorf("fetch checksums returned %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumSize+1))
 	if err != nil {
 		return fmt.Errorf("read checksums: %w", err)
+	}
+	if len(body) > maxChecksumSize {
+		return ErrChecksumMismatch
+	}
+	if checksumsSHA256 != "" {
+		sum := sha256.Sum256(body)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), checksumsSHA256) {
+			return ErrChecksumMismatch
+		}
 	}
 
 	expected := lookupChecksum(string(body), assetName)
@@ -446,17 +457,21 @@ func (u *Updater) verifyChecksum(ctx context.Context, filePath, assetName, check
 
 // lookupChecksum 解析 sha256sum 格式（"<hex>  <filename>"）取出目标文件的校验值
 func lookupChecksum(content, assetName string) string {
+	var match string
 	for _, line := range strings.Split(content, "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) != 2 {
 			continue
 		}
-		// 部分工具会给二进制模式加 "*" 前缀
+		// 部分工具会给二进制模式加 "*" 前缀。重复记录没有唯一的可信解释。
 		if strings.TrimPrefix(fields[1], "*") == assetName {
-			return fields[0]
+			if match != "" {
+				return ""
+			}
+			match = fields[0]
 		}
 	}
-	return ""
+	return match
 }
 
 func fileSHA256(path string) (string, error) {
@@ -473,13 +488,9 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// extractBinary 从 tar.gz 归档中取出可执行文件写到 dest。
-// 归档里还有 config.yml.example / README.md，只提取 binaryName 一项。
-//
-// 写入前后都要卡尺寸：归档本身的 sha256 校验发生在解压之前，一个合法且校验通过的
-// 归档完全可能解出一个超大条目。如果这里只用 LimitReader 截断，io.Copy 会「成功」返回，
-// 一个被砍掉尾巴的二进制就这样通过 chmod 和 swap 上线，直到下次重启才暴露。
-func extractBinary(archivePath, dest string) error {
+// extractBinary 只向私有临时目录写入 xmall；必须读完整个归档，拒绝重复
+// 二进制、链接、伪造路径或多份能力声明。声明可排在二进制之前或之后。
+func extractBinary(archivePath, dest string, release *version.Release) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
@@ -492,21 +503,49 @@ func extractBinary(archivePath, dest string) error {
 	}
 	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	// 完整扫描以排除重复项，限制总解压量，不能让非目标条目绕开上限。
+	limited := &io.LimitedReader{R: gz, N: maxBinarySize + 32<<20}
+	tr := tar.NewReader(limited)
+	var foundBinary, foundMarker bool
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
-			return fmt.Errorf("%s not found in archive", binaryName)
+			// 继续读到 gzip 尾部，避免只读到 tar 结束块就漏过压缩流损坏。
+			if _, err := io.Copy(io.Discard, limited); err != nil {
+				return errors.New("invalid compressed archive")
+			}
+			if limited.N == 0 {
+				return errors.New("unpacked archive too large")
+			}
+			if !foundBinary {
+				return fmt.Errorf("%s not found in archive", binaryName)
+			}
+			if !foundMarker {
+				return errPreviewUnsupported
+			}
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read archive: %w", err)
 		}
-		if header.Typeflag != tar.TypeReg {
+		name := strings.TrimPrefix(header.Name, "./")
+		switch filepath.Base(name) {
+		case previewMarkerName:
+			if foundMarker || (name != "internal/version/"+previewMarkerName && name != previewMarkerName) || header.Typeflag != tar.TypeReg || header.Size < 1 || header.Size > 4096 {
+				return errPreviewUnsupported
+			}
+			raw, err := io.ReadAll(tr)
+			if err != nil || !release.AcceptsPreviewMarker(raw) {
+				return errPreviewUnsupported
+			}
+			foundMarker = true
 			continue
-		}
-		// 只按文件名匹配，忽略归档内层级；同时天然规避 ../ 路径穿越，
-		// 因为目标路径是我们自己拼的，从不采用归档里的 header.Name。
-		if filepath.Base(header.Name) != binaryName {
+		case binaryName:
+			if foundBinary || name != binaryName || header.Typeflag != tar.TypeReg {
+				return errors.New("invalid or duplicate binary entry")
+			}
+			foundBinary = true
+		default:
 			continue
 		}
 
@@ -514,7 +553,7 @@ func extractBinary(archivePath, dest string) error {
 			return fmt.Errorf("%s has invalid size %d bytes (limit %d)", binaryName, header.Size, int64(maxBinarySize))
 		}
 
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 		if err != nil {
 			return fmt.Errorf("create binary: %w", err)
 		}
@@ -535,6 +574,5 @@ func extractBinary(archivePath, dest string) error {
 			_ = os.Remove(dest)
 			return fmt.Errorf("sync binary: %w", err)
 		}
-		return nil
 	}
 }

@@ -3,6 +3,9 @@ import { createApp, nextTick, reactive, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Component from './TelegramRecovery.vue'
 import { telegramRecoveryMessages } from '@/i18n/telegramRecovery'
+import { api as repairClient } from '@/api/client'
+import type { RecoveryRepairItem } from '@/api/telegramRecoveryRepair'
+vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() } }))
 const mocks = vi.hoisted(() => ({ listPage: vi.fn(), get: vi.fn(), stepsPage: vi.fn(), preflight: vi.fn(), botPreflight: vi.fn(), bots: vi.fn(), cancel: vi.fn(), confirm: vi.fn(), resume: vi.fn(), groups: vi.fn(), auth: null as any }))
 vi.mock('@/api/admin', () => ({ adminAPI: { getTelegramBotInstances: mocks.bots } }))
 vi.mock('@/api/telegramGroups', () => ({ telegramGroupsAPI: { list: mocks.groups } }))
@@ -38,6 +41,144 @@ function mount(permitted = (_permission: string) => true, locale: keyof typeof t
   return (app.mount(root).$ as unknown as { setupState: any }).setupState
 }
 afterEach(() => { app?.unmount(); root?.remove(); document.documentElement.classList.remove('dark'); vi.resetAllMocks() })
+
+describe('Bot replacement manual actions', () => {
+  const template = '/admin/telegram-bot/recovery/tasks/:id'
+  const url = `/admin/telegram-bot/recovery/tasks/${task.id}`
+  const read = `GET:${template}/repair-items`
+  const get = vi.mocked(repairClient.get), post = vi.mocked(repairClient.post)
+  const row: RecoveryRepairItem = { kind: 'panel', id: '9007199254740997', bot_id: '2', snapshot_ref: 'snapshot:abc', blocker: '', detail: '4, 6' }
+  const active = { ...task, kind: 'bot_replace', state: 'recovering', confirmed_actor_id: '3' }
+  const botSnapshot = { ...snapshot, new: { ...endpoint, bot_id: '3' } }
+  const strings = telegramRecoveryMessages['zh-CN'].repair
+  const listed = (items: unknown[]) => ({ data: { status_code: 0, data: { items } } })
+  const metadata = (current = active, routes: unknown[] = []) => ({ data: { data: { task: current, snapshot: { ...botSnapshot, bot_routes: routes }, execution_available: true } } })
+  function setup(grants: string[], rows: unknown[] = [row], locale: keyof typeof telegramRecoveryMessages = 'zh-CN') {
+    const state = mount(undefined, locale)
+    mocks.auth.permissions = grants
+    mocks.get.mockResolvedValue(metadata())
+    get.mockResolvedValue(listed(rows))
+    post.mockResolvedValue({ data: { status_code: 0, data: {} } })
+    return state
+  }
+  function byText(text: string) { return [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === text) }
+  async function fill(id: string, value: string) {
+    const input = document.getElementById(id) as HTMLInputElement
+    expect(input.classList.contains('focus-visible:ring-1')).toBe(false)
+    expect(input.classList.contains('focus-visible:bg-muted')).toBe(true)
+    input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); await flush()
+  }
+  it.each([
+    ['drain', 'drain-attestations', 'bot_id', 'fencing', 'zh-CN'],
+    ['support', 'archive-support', 'session_id', 'recovering', 'zh-TW'],
+    ['panel', 'waive-panel', 'delivery_id', 'recovering', 'en-US'],
+  ] as const)('posts only the reviewed %s intent once, then refreshes without resuming', async (kind, action, key, phase, locale) => {
+    const item = { ...row, kind }, state = setup([read, `POST:${template}/${action}`], [item], locale)
+    const current = { ...active, state: phase }, text = telegramRecoveryMessages[locale].repair
+    mocks.get.mockResolvedValueOnce(metadata(current))
+    await state.show(task.id); await flush()
+    expect(get).toHaveBeenCalledExactlyOnceWith(`${url}/repair-items`, { silent: true })
+    expect(document.body.textContent).toContain(text.title); expect(document.body.textContent).toContain(item.detail)
+    byText(text.action[kind])!.click(); await flush()
+    const dialog = document.getElementById('repair-reason')!.closest('[role="dialog"]')!
+    expect(dialog.textContent).toContain(text.confirm[kind]); expect(dialog.querySelectorAll('input')).toHaveLength(2)
+    expect(dialog.querySelector('[role="checkbox"]')).toBeNull()
+    const submit = [...dialog.querySelectorAll('button')].find(button => button.textContent?.trim() === text.action[kind])!
+    expect(submit.disabled).toBe(true)
+    await fill('repair-reason', 'verified'); await fill('repair-evidence', 'case:1/ab._-')
+    expect(submit.disabled).toBe(false)
+    get.mockResolvedValueOnce(listed([])); mocks.get.mockResolvedValueOnce(metadata({ ...current, version: '9007199254740996' }))
+    submit.click(); submit.click(); await flush()
+    expect(post).toHaveBeenCalledExactlyOnceWith(`${url}/${action}`, {
+      [key]: kind === 'drain' ? item.bot_id : item.id, snapshot_ref: item.snapshot_ref, expected_version: task.version,
+      request_key: expect.any(String), reason: 'verified', evidence_ref: 'case:1/ab._-',
+    })
+    expect(get).toHaveBeenCalledTimes(2); expect(mocks.get).toHaveBeenCalledTimes(2); expect(mocks.stepsPage).toHaveBeenCalledTimes(2)
+    expect(document.body.textContent).toContain(text.empty); expect(document.getElementById('repair-reason')).toBeNull()
+    expect(mocks.resume).not.toHaveBeenCalled(); expect(state.canExecute('resume')).toBe(true)
+  })
+  it('shows generations missing shutdown evidence before confirmation without allowing writes', async () => {
+    const gap = { ...row, kind: 'drain', blocker: 'awaiting_confirmation', detail: '1,3,5-6' }
+    const state = setup([read, `POST:${template}/drain-attestations`], [gap])
+    mocks.get.mockResolvedValueOnce(metadata({ ...task, kind: 'bot_replace' }))
+    await state.show(task.id); await flush()
+    expect(document.body.textContent).toContain(gap.detail)
+    expect(document.body.textContent).toContain(strings.preflight)
+    expect(byText(strings.action.drain)).toBeUndefined()
+    expect(state.repairs.canSubmit({ ...gap, blocker: '' })).toBe(false)
+    expect(post).not.toHaveBeenCalled()
+  })
+  it('does not infer availability from membership routes and ignores server-blocked, unlisted or incomplete candidates', async () => {
+    const state = setup([read, `POST:${template}/waive-panel`], [row,
+      { ...row, id: '8', blocker: 'internal_blocker', detail: 'internal_detail' }, { ...row, id: '9', blocker: ' ' },
+      { ...row, id: '10', snapshot_ref: '' }, { ...row, id: '11', kind: 'support' }])
+    mocks.get.mockResolvedValueOnce(metadata(active, [{ target_id: '1', purpose: 'membership', chat_id: '-7' }]))
+    await state.show(task.id); await flush()
+    const repair = state.repairs
+    expect(document.body.textContent).toContain(strings.blocked.panel)
+    expect(document.body.textContent).not.toContain('internal_')
+    expect(byText(strings.action.support)).toBeUndefined()
+    expect(byText(strings.action.panel)).toBeTruthy()
+    for (const candidate of [{ ...row }, ...repair.items.value.slice(1)]) {
+      repair.review(candidate); expect(repair.pending.value).toBeUndefined()
+    }
+    repair.review(repair.items.value[0]); repair.form.reason = 'verified'
+    for (const bad of ['', 'A'.repeat(129), 'a b', 'ticket:中文', 'case?1', '1\n', 'a@b']) {
+      repair.form.evidence = bad; await repair.submit(); expect(repair.valid.value).toBe(false)
+    }
+    repair.form.evidence = 'A'.repeat(128); expect(repair.valid.value).toBe(true)
+    for (const bad of ['  ', '证'.repeat(171)]) { repair.form.reason = bad; await repair.submit() }
+    expect(post).not.toHaveBeenCalled()
+  })
+  it('requires dedicated permissions and an active Bot replacement detail, even with wildcard grants', async () => {
+    const state = setup(['GET:/admin/*', 'POST:/admin/*'])
+    await state.show(task.id); await flush(); expect(get).not.toHaveBeenCalled()
+    mocks.auth.permissions = [read, 'POST:/admin/*']
+    await state.show('7'); await flush()
+    expect(state.detail).toBeUndefined(); expect(state.detailError).toBeTruthy(); expect(get).not.toHaveBeenCalled()
+    for (const [kind, phase] of [['group_replace', 'recovering'], ['identity_transfer', 'fencing'], ['bot_replace', 'switching'], ['bot_replace', 'completed']] as const) {
+      mocks.get.mockResolvedValueOnce(metadata({ ...active, kind, state: phase })); await state.show(task.id); await flush()
+    }
+    expect(get).not.toHaveBeenCalled()
+    await state.show(task.id); await flush(); expect(get).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).toContain(strings.readOnly); expect(byText(strings.action.panel)).toBeUndefined()
+    mocks.auth.isSuper = true; await state.show(task.id); await flush(); expect(byText(strings.action.panel)).toBeTruthy()
+  })
+  it.each([403, 409, 500])('keeps the reviewed draft but blocks replay until a full refresh on %i', async status => {
+    const state = setup([read, `POST:${template}/waive-panel`]); await state.show(task.id); await flush()
+    const repair = state.repairs
+    repair.review(repair.items.value[0]); Object.assign(repair.form, { reason: 'reviewed', evidence: 'case:abc' })
+    post.mockRejectedValueOnce({ response: { status, data: { msg: 'raw_error' } } }); await repair.submit(); await flush()
+    expect(document.body.textContent).not.toContain('raw_error')
+    expect(document.body.textContent).toContain(status === 403 ? telegramRecoveryMessages['zh-CN'].forbidden : status === 409 ? strings.conflict : strings.uncertain)
+    expect(repair.form.evidence).toBe('case:abc'); expect(repair.valid.value).toBe(false)
+    await repair.submit(); repair.close(); repair.review(repair.items.value[0]); await repair.submit()
+    expect(state.canExecute('resume')).toBe(false); expect(post).toHaveBeenCalledTimes(1)
+    await state.refreshProgress(); await flush(); expect(repair.writeError.value).toBe(''); expect(get).toHaveBeenCalledTimes(2)
+  })
+  it('rejects malformed and stale responses and prevents late writes from refreshing a different task or account', async () => {
+    const state = setup([read, `POST:${template}/waive-panel`]), repair = state.repairs
+    let finish!: (value: {data: unknown}) => void
+    get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await state.show(task.id); await flush(); expect(repair.loading.value).toBe(true)
+    mocks.get.mockResolvedValueOnce(metadata({ ...active, id: '7' })); get.mockResolvedValueOnce(listed([{ ...row, blocker: undefined }]))
+    await state.show('7'); finish(listed([row])); await flush()
+    expect(repair.items.value).toEqual([]); expect(document.body.textContent).toContain(strings.loadFailed)
+    await repair.load(); expect(get).toHaveBeenLastCalledWith('/admin/telegram-bot/recovery/tasks/7/repair-items', { silent: true })
+    for (const change of ['task', 'account']) {
+      repair.review(repair.items.value[0]); Object.assign(repair.form, { reason: 'reviewed', evidence: 'case:abc' })
+      post.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const pending = repair.submit(); repair.close(); await repair.submit(); await state.refreshProgress()
+      expect(repair.saving.value).toBe(true); expect(state.canExecute('resume')).toBe(false)
+      if (change === 'task') await state.show(task.id)
+      else mocks.auth.token = 'second'
+      const reads = mocks.get.mock.calls.length
+      finish({ data: { status_code: 0 } }); await pending; await flush()
+      expect(mocks.get).toHaveBeenCalledTimes(reads); expect(repair.form.evidence).toBe(''); expect(repair.pending.value).toBeUndefined()
+    }
+    expect(post).toHaveBeenCalledTimes(2); expect(mocks.resume).not.toHaveBeenCalled()
+  })
+})
 
 describe('B7 preview-only recovery page', () => {
   it('rejects old cursor responses without blanking page metadata', async () => {

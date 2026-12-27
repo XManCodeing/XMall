@@ -34,6 +34,91 @@ func rejectedReplyEnvelope(row d.Downstream, source r.Update) r.Message {
 	return r.Message{TargetType: r.TargetSupportGroup, Purpose: "support_reply_rejected", Operation: "send", TargetKind: "text", ChatID: row.SourceChatID, ThreadID: row.ThreadID, RouteVersion: row.RouteVersion, BusinessRef: fmt.Sprintf("support:reply-rejected:%d", row.ID), Text: i18n.T(locale, "support."+reason)}
 }
 
+const replyNoticePrefix = "support:reply-notice:"
+
+var _ c.ReplyNotices = (*Store)(nil)
+
+// RejectionReason classifies a refused reply using only its sender and topic.
+func (s *Store) RejectionReason(ctx context.Context, bot uint, update r.Update) (string, error) {
+	var topics []d.TopicMapping
+	if err := s.db.WithContext(ctx).Where("bot_id = ? AND chat_id = ? AND thread_id = ?", bot, update.ChatID, update.ThreadID).Find(&topics).Error; err != nil || len(topics) == 0 {
+		return "", err
+	}
+	if update.SenderChat != nil && !c.AnonymousAdmin(update) {
+		return c.ReplySenderIdentity, nil
+	}
+	for _, topic := range topics {
+		var open int64
+		if topic.State != "open" {
+			continue
+		}
+		if err := s.db.WithContext(ctx).Model(&d.Session{}).Where("id = ? AND bot_id = ? AND state = ?", topic.SessionID, bot, "open").Count(&open).Error; err != nil {
+			return "", err
+		}
+		if open != 0 {
+			return c.ReplyNotAllowed, nil
+		}
+	}
+	return c.ReplyTopicInactive, nil
+}
+
+// replyNotice is fully determined by its reference, so authorization can rebuild it.
+func replyNotice(chat, thread int64, route uint64, update int64, reason, locale string) (r.Message, bool) {
+	switch reason {
+	case c.ReplySenderIdentity, c.ReplyTopicInactive, c.ReplyNotAllowed:
+	default:
+		return r.Message{}, false
+	}
+	if update <= 0 || (locale != "zh-CN" && locale != "zh-TW" && locale != "en-US") {
+		return r.Message{}, false
+	}
+	return r.Message{TargetType: r.TargetSupportGroup, Purpose: "support_reply_rejected", Operation: "send", TargetKind: "text", ChatID: chat, ThreadID: thread, RouteVersion: route, BusinessRef: fmt.Sprintf("%s%d:%s:%s", replyNoticePrefix, update, reason, locale), Text: i18n.T(locale, "support.reply_"+reason)}, true
+}
+
+// RejectionNotice prepares one fixed notice per refused update, without content.
+func (s *Store) RejectionNotice(_ context.Context, bot uint, update r.Update, reason string, route uint64, now time.Time) (*r.DeliveryRequest, error) {
+	locale := "zh-CN"
+	if strings.HasPrefix(update.Locale, "en") {
+		locale = "en-US"
+	} else if update.Locale == "zh-Hant" || update.Locale == "zh-TW" {
+		locale = "zh-TW"
+	}
+	message, ok := replyNotice(update.ChatID, update.ThreadID, route, update.ID, reason, locale)
+	if !ok || s.cipher == nil {
+		return nil, c.ErrDenied
+	}
+	raw, err := json.Marshal(message)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := s.cipher.Seal(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	return &r.DeliveryRequest{BotID: bot, Key: message.BusinessRef, ChatID: message.ChatID, TelegramUserID: update.UserID, PayloadCipher: payload, TargetType: string(r.TargetSupportGroup), Priority: r.PrioritySupport, Purpose: message.Purpose, Operation: "send", Status: "pending", AvailableAt: now}, nil
+}
+
+// authorizeReplyNotice accepts only the fixed text, in a topic this bot once
+// created, while the group is still its current support route.
+func (s *Store) authorizeReplyNotice(ctx context.Context, bot uint, envelope r.Message, now time.Time) error {
+	parts := strings.Split(strings.TrimPrefix(envelope.BusinessRef, replyNoticePrefix), ":")
+	if len(parts) != 3 {
+		return c.ErrDenied
+	}
+	update, err := strconv.ParseInt(parts[0], 10, 64)
+	expected, ok := replyNotice(envelope.ChatID, envelope.ThreadID, envelope.RouteVersion, update, parts[1], parts[2])
+	if err != nil || !ok || !reflect.DeepEqual(expected, envelope) {
+		return c.ErrDenied
+	}
+	return s.transaction(ctx, func(tx *gorm.DB) error {
+		var topic d.TopicMapping
+		if err := tx.Where("bot_id = ? AND chat_id = ? AND thread_id = ?", bot, envelope.ChatID, envelope.ThreadID).Order("id DESC").First(&topic).Error; err != nil {
+			return c.ErrDenied
+		}
+		return s.checkRoute(tx, bot, topic.TargetID, c.DeliveryBinding{ChatID: envelope.ChatID, ThreadID: envelope.ThreadID, RouteVersion: envelope.RouteVersion}, now)
+	})
+}
+
 // rejectedReplyRequest repairs a missing feedback delivery using the same stable key.
 // tx must be the caller's transaction; nil means feedback was already enqueued.
 func (s *Store) rejectedReplyRequest(tx *gorm.DB, row d.Downstream, now time.Time) (*r.DeliveryRequest, error) {
@@ -67,6 +152,9 @@ func (s *Store) rejectedReplyRequest(tx *gorm.DB, row d.Downstream, now time.Tim
 // authorizeRejectedReply proves persisted rejection and an unchanged open route.
 // envelope cannot carry source content, media, buttons or arbitrary destination IDs.
 func (s *Store) authorizeRejectedReply(ctx context.Context, bot uint, envelope r.Message, now time.Time) error {
+	if strings.HasPrefix(envelope.BusinessRef, replyNoticePrefix) {
+		return s.authorizeReplyNotice(ctx, bot, envelope, now)
+	}
 	id, err := strconv.ParseUint(strings.TrimPrefix(envelope.BusinessRef, "support:reply-rejected:"), 10, 64)
 	if err != nil || id == 0 || s.cipher == nil {
 		return c.ErrDenied

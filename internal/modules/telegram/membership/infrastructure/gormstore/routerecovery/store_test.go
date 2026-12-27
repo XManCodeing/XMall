@@ -56,6 +56,21 @@ func must(t *testing.T, err error) {
 	}
 }
 
+// TestGroupReplacementNeverUsesBotPanelDecision keeps same-bot recovery isolated.
+func TestGroupReplacementNeverUsesBotPanelDecision(t *testing.T) {
+	store, db, request := fixture(t)
+	store.WithPanelDecision(func(*gorm.DB, uint, uint, uint, uint) (bool, error) {
+		t.Fatal("group replacement requested a bot waiver")
+		return true, nil
+	})
+	must(t, db.Exec("INSERT INTO telegram_bot_deliveries VALUES (17,1,'panel','unknown')").Error)
+	out, err := store.RecoverRoute(t.Context(), request)
+	must(t, err)
+	if out.Unknown != 1 {
+		t.Fatal("group replacement ignored an unknown panel", out)
+	}
+}
+
 // TestEmptyScopeRequiresCompleteFence verifies that zero records never bypass scope checks.
 func TestEmptyScopeRequiresCompleteFence(t *testing.T) {
 	for name, mutate := range map[string]string{

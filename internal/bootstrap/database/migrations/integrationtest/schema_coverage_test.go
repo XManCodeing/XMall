@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/XManCodeing/XMall/internal/bootstrap/database/migrations"
+	"github.com/XManCodeing/XMall/internal/bootstrap/database/preview"
 	"gorm.io/gorm"
 )
 
@@ -194,15 +195,19 @@ func TestSQLiteProductionMigrationFreshAndRepeat(t *testing.T) {
 		})
 		return db
 	}
+	report, err := preview.Check(t.Context(), "sqlite", path, preview.Options{AllowInstall: true})
+	if err != nil || !report.Ready || report.SourceSchema != 0 {
+		t.Fatalf("new installation preview: %+v err=%v", report, err)
+	}
 	gormdb.DB = openDatabase()
-	if err := migrations.AutoMigrate(); err != nil {
+	if err := migrations.MigrateForStartup(report, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	var before []struct {
 		Version     int64
 		CompletedAt string
 	}
-	if err := gormdb.DB.Table("schema_migrations").Find(&before).Error; err != nil || len(before) != 1 || before[0].Version != 50 {
+	if err := gormdb.DB.Table("schema_migrations").Find(&before).Error; err != nil || len(before) != 1 || before[0].Version != 51 {
 		t.Fatalf("fresh ledger=%v err=%v", before, err)
 	}
 	gormdb.DB = openDatabase()

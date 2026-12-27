@@ -8,9 +8,72 @@ import (
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
 	"log/slog"
+	"regexp"
 	"sync"
 	"time"
 )
+
+// DisplayPanel opens only the runtime-owned, unclaimed shop envelope. An exact
+// round trip through an allowlist rejects unknown fields, duplicate keys, business
+// capabilities (including invitations and fulfillment) and any media or transfers.
+func (m *Manager) DisplayPanel(item *d.Delivery, session *d.Session, template func(c.Message, string) bool) bool {
+	if m == nil || item == nil || template == nil || item.ID == 0 || item.BotID == 0 || item.Purpose != "panel" ||
+		(item.Status != "unknown" && item.Status != "pending") || item.Claim != "" || item.ClaimedUntil != nil || item.ReceiptClaim != "" ||
+		item.BroadcastID != 0 || item.PayloadHeld || item.PayloadRetainUntil != nil || item.MessageID != 0 || len(item.MessageIDs) != 0 ||
+		item.PanelEpoch == "" || item.PanelRevision == 0 || item.PayloadCipher == "" || (item.Operation != "send" && item.Operation != "edit") ||
+		(item.MessageKind != "" && item.MessageKind != "text") || !shopUpdateKey.MatchString(item.Key) {
+		return false
+	}
+	raw, err := m.Open(item.PayloadCipher)
+	if err != nil {
+		return false
+	}
+	var msg c.Message
+	if json.Unmarshal([]byte(raw), &msg) != nil || msg.ChatID != item.ChatID || msg.OwnerUserID != item.UserID ||
+		msg.PanelEpoch != item.PanelEpoch || msg.PanelRevision != item.PanelRevision || msg.Purpose != "panel" ||
+		msg.Operation != "edit" || (msg.ParseMode != "" && msg.ParseMode != "HTML") {
+		return false
+	}
+	if target, err := deliveryTarget(item, msg); err != nil || target != c.TargetShopPrivate {
+		return false
+	}
+	if p := msg.PublicReply; p != nil && (item.UserID != 0 || p.BotID != item.BotID || p.TelegramID != item.TelegramUserID || p.Generation == "" || p.ExpiresAt.IsZero()) {
+		return false
+	}
+	allowed := c.Message{
+		PublicReply: msg.PublicReply, TargetType: msg.TargetType, Operation: msg.Operation, Purpose: msg.Purpose,
+		TargetMessageID: msg.TargetMessageID, TargetKind: msg.TargetKind, PanelRevision: msg.PanelRevision,
+		PanelEpoch: msg.PanelEpoch, ParseMode: msg.ParseMode, ReplacePanel: msg.ReplacePanel, OwnerUserID: msg.OwnerUserID,
+		IdentityStamp: msg.IdentityStamp, ChatID: msg.ChatID, Text: msg.Text, Buttons: msg.Buttons,
+	}
+	encoded, err := json.Marshal(allowed)
+	if err != nil || string(encoded) != raw {
+		return false
+	}
+	if len(msg.Buttons) == 0 {
+		return template(allowed, "")
+	}
+	// A callback is an opaque key into the shop session, not its visible label.
+	// Only the exact active revision can dispatch an action. After normal session
+	// cleanup the shop may still prove an inert, canonical legacy keyboard.
+	if session == nil || session.ID == 0 || session.BotID != item.BotID || session.ChatID != item.ChatID ||
+		session.TelegramUserID != item.TelegramUserID || session.PanelEpoch == "" || session.PanelRevision == 0 {
+		return false
+	}
+	if session.PanelRevision > item.PanelRevision {
+		return template(allowed, "")
+	}
+	if session.PanelEpoch != item.PanelEpoch || session.PanelRevision != item.PanelRevision {
+		return false
+	}
+	if session.DataCipher == "" {
+		return !session.ExpiresAt.IsZero() && !session.ExpiresAt.After(time.Now()) && template(allowed, "")
+	}
+	plain, err := m.Open(session.DataCipher)
+	return err == nil && plain != "" && template(allowed, plain)
+}
+
+var shopUpdateKey = regexp.MustCompile(`^update:[0-9]+:[0-9]+$`)
 
 type callbackAnswer struct {
 	request chan string

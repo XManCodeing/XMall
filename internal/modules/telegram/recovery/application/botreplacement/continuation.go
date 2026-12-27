@@ -5,12 +5,14 @@ import (
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	gd "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/domain"
+	"strings"
 	"time"
 )
 
 // Continuation provides atomic local checkpoints. Every method rechecks parent CAS and both fences.
-// All methods run without HTTP; module adapters receive no raw DB or credential.
+// VerifyDestination performs getMe between transactions, never under a database lock.
 type Continuation interface {
+	VerifyDestination(context.Context, uint, uint64, groups.RecoveryProber) error
 	SwitchTarget(context.Context, uint, uint64, uint) error
 	MoveModules(context.Context, uint, uint64) (*d.Task, error)
 	Observe(context.Context, uint, uint64, groups.RecoveryObservation) error
@@ -45,6 +47,16 @@ type Modules interface {
 // continueRecovery switches each target in an independent atomic transaction, then moves configuration.
 // Real permission probes run before mutations and again on switched routes without starting a worker.
 func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snapshot d.Snapshot, actor uint) (*d.Task, error) {
+	if len(snapshot.BotRoutes) == 0 {
+		// No per-chat probes will run. Verify the new Bot itself before moving
+		// configuration, and repeat on resume after a partial module pass.
+		if err := service.Continuation.VerifyDestination(ctx, task.ID, task.Version, service.Probe); err != nil {
+			return task, err
+		}
+		if err := service.authorize(ctx, actor, "resume"); err != nil {
+			return task, err
+		}
+	}
 	if task.State == d.Switching {
 		for _, route := range snapshot.BotRoutes {
 			if err := service.authorize(ctx, actor, "resume"); err != nil {
@@ -100,18 +112,15 @@ func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snap
 	if err := service.authorize(ctx, actor, "resume"); err != nil {
 		return task, err
 	}
-	if len(proofs) == 0 {
+	if len(proofs) != 2 || proofs[0].Receipt == proofs[1].Receipt {
 		return task, ErrContinuationRequired
 	}
 	seen := map[string]bool{}
 	for _, proof := range proofs {
-		if seen[proof.Module] || proof.Receipt == "" || !proof.LocalComplete || proof.Remaining != 0 || proof.Unknown != 0 {
+		if seen[proof.Module] || strings.TrimSpace(proof.Receipt) == "" || !proof.LocalComplete || proof.Remaining != 0 || proof.Unknown != 0 {
 			return task, ErrContinuationRequired
 		}
 		seen[proof.Module] = true
-		if err := service.Continuation.RecordModuleProof(ctx, task.ID, task.Version, proof); err != nil {
-			return task, err
-		}
 	}
 	for _, route := range snapshot.BotRoutes {
 		if !seen[route.Purpose] {
@@ -122,6 +131,11 @@ func (service *Service) continueRecovery(ctx context.Context, task *d.Task, snap
 	// support sessions or membership liabilities may survive a prior route change.
 	if !seen["membership"] || !seen["support"] {
 		return task, ErrContinuationRequired
+	}
+	for _, proof := range proofs {
+		if err := service.Continuation.RecordModuleProof(ctx, task.ID, task.Version, proof); err != nil {
+			return task, err
+		}
 	}
 	if err := service.authorize(ctx, actor, "resume"); err != nil {
 		return task, err

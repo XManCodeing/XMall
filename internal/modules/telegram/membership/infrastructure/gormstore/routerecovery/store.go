@@ -11,8 +11,20 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// PanelDecision is a read-only lookup bound to this scan transaction. It is never used by group replacement.
+type PanelDecision func(tx *gorm.DB, task, oldBot, newBot, delivery uint) (bool, error)
+
 // Store owns only local persistence. No network dependency can enter its transaction.
-type Store struct{ db *gorm.DB }
+type Store struct {
+	db            *gorm.DB
+	panelDecision PanelDecision
+}
+
+// WithPanelDecision installs the runtime's exact-snapshot proof reader during assembly.
+func (store *Store) WithPanelDecision(lookup PanelDecision) *Store {
+	store.panelDecision = lookup
+	return store
+}
 
 // New validates db and returns the module's narrow recovery port; it performs no migration.
 func New(db *gorm.DB) (*Store, error) {

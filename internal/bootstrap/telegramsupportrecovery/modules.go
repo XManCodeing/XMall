@@ -66,7 +66,7 @@ func (a *Adapter) Run(ctx context.Context, request br.ModuleRequest) (br.ModuleP
 		return proof, err
 	}
 	proof.Remaining += remaining
-	proof.LocalComplete = proof.Remaining == 0
+	proof.LocalComplete = proof.Remaining == 0 && proof.Unknown == 0
 	proof.Receipt = fmt.Sprintf("support:%d:%d:%d", request.TaskID, p.Version, count)
 	return proof, nil
 }
@@ -210,7 +210,8 @@ func (a *Adapter) renew(ctx context.Context, p permit) error {
 func (a *Adapter) uncovered(ctx context.Context, p permit) (uint64, error) {
 	var remaining uint64
 	err := a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if _, err := checkParent(ctx, tx, p, a.Now().UTC()); err != nil {
+		detail, err := checkParent(ctx, tx, p, a.Now().UTC())
+		if err != nil {
 			return err
 		}
 		for _, side := range []struct {
@@ -222,21 +223,30 @@ func (a *Adapter) uncovered(ctx context.Context, p permit) (uint64, error) {
 			}
 		}
 		var count int64
-		if err := tx.Model(&sd.Session{}).Where("bot_id = ?", p.Request.Snapshot.Old.BotID).Where("NOT EXISTS (SELECT 1 FROM telegram_support_restoration_entries e WHERE e.task_id = ? AND e.source_session_id = telegram_support_sessions.id)", p.Request.TaskID).Count(&count).Error; err != nil {
-			return err
+		if hasSupportTarget(detail.Snapshot) {
+			if err := tx.Model(&sd.Session{}).Where("bot_id = ?", p.Request.Snapshot.Old.BotID).Where("NOT EXISTS (SELECT 1 FROM telegram_support_restoration_entries e WHERE e.task_id = ? AND e.source_session_id = telegram_support_sessions.id)", p.Request.TaskID).Count(&count).Error; err != nil {
+				return err
+			}
+			remaining += uint64(count)
+			if err := tx.Model(&sd.TopicOperation{}).Where("bot_id = ?", p.Request.Snapshot.Old.BotID).Where("NOT EXISTS (SELECT 1 FROM telegram_support_restoration_entries e JOIN telegram_support_restorations p ON p.task_id = e.task_id AND p.target_id = e.target_id WHERE e.task_id = ? AND e.source_session_id = telegram_support_topic_operations.session_id AND e.target_id = telegram_support_topic_operations.target_id AND p.source_route_version >= telegram_support_topic_operations.route_version AND telegram_support_topic_operations.retired = true)", p.Request.TaskID).Count(&count).Error; err != nil {
+				return err
+			}
+			remaining += uint64(count)
+		} else {
+			// There is no valid restoration path. Only an exact, current archive
+			// decision can cover one session and its proven terminal children.
+			remaining, err = archiveRemaining(tx, detail)
+			if err != nil {
+				return err
+			}
 		}
-		remaining += uint64(count)
-		if err := tx.Model(&sd.TopicOperation{}).Where("bot_id = ?", p.Request.Snapshot.Old.BotID).Where("NOT EXISTS (SELECT 1 FROM telegram_support_restoration_entries e JOIN telegram_support_restorations p ON p.task_id = e.task_id AND p.target_id = e.target_id WHERE e.task_id = ? AND e.source_session_id = telegram_support_topic_operations.session_id AND e.target_id = telegram_support_topic_operations.target_id AND p.source_route_version >= telegram_support_topic_operations.route_version AND telegram_support_topic_operations.retired = true)", p.Request.TaskID).Count(&count).Error; err != nil {
-			return err
-		}
-		remaining += uint64(count)
 		for _, model := range []any{&sd.BufferedMessage{}, &sd.Downstream{}, &sd.Challenge{}, &sd.TopicMapping{}, &sd.ReplyMapping{}} {
-			if err := tx.Model(model).Where("bot_id = ? AND session_id NOT IN (?)", p.Request.Snapshot.Old.BotID, tx.Model(&sd.Session{}).Select("id").Where("bot_id = ?", p.Request.Snapshot.Old.BotID)).Count(&count).Error; err != nil {
+			if err := tx.Model(model).Where("bot_id = ? AND (session_id IS NULL OR session_id NOT IN (?))", p.Request.Snapshot.Old.BotID, tx.Model(&sd.Session{}).Select("id").Where("bot_id = ?", p.Request.Snapshot.Old.BotID)).Count(&count).Error; err != nil {
 				return err
 			}
 			remaining += uint64(count)
 		}
-		if err := tx.Model(&sd.ReadyDispatch{}).Where("bot_id = ? AND message_id NOT IN (?)", p.Request.Snapshot.Old.BotID, tx.Model(&sd.BufferedMessage{}).Select("id").Where("bot_id = ?", p.Request.Snapshot.Old.BotID)).Count(&count).Error; err != nil {
+		if err := tx.Model(&sd.ReadyDispatch{}).Where("bot_id = ? AND (message_id IS NULL OR message_id NOT IN (?))", p.Request.Snapshot.Old.BotID, tx.Model(&sd.BufferedMessage{}).Select("id").Where("bot_id = ?", p.Request.Snapshot.Old.BotID)).Count(&count).Error; err != nil {
 			return err
 		}
 		remaining += uint64(count)

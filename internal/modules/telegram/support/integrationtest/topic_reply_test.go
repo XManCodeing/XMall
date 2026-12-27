@@ -3,6 +3,7 @@ package integrationtest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,5 +231,89 @@ func TestTopicRepliesRejectStaleAndInternalInputs(t *testing.T) {
 		if accepted != 0 {
 			t.Fatal("closed/stale route accepted")
 		}
+	}
+}
+
+// TestAnonymousAdminReplyReachesCustomer covers a reply posted as the group itself.
+func TestAnonymousAdminReplyReachesCustomer(t *testing.T) {
+	fixture, _, ctx := topicReplyFixture(t)
+	source := topicStaffMessage(400, 21)
+	source.UserID, source.SenderChat = 0, &r.ChatReference{ID: -100}
+	_, err := fixture.dispatcher.Handle(ctx, 1, source)
+	mustGuest(t, err)
+	var row d.Downstream
+	mustGuest(t, fixture.db.Where("update_id = ?", source.ID).First(&row).Error)
+	if row.ActorID != 0 || row.State != "pending" {
+		t.Fatalf("anonymous reply: %+v", row)
+	}
+	var delivery rd.Delivery
+	mustGuest(t, fixture.db.Where("key = ?", c.DownstreamBusinessRef(row.ID)).First(&delivery).Error)
+	envelope := gateEnvelope(t, fixture, delivery)
+	if envelope.ChatID != 43 {
+		t.Fatal("wrong customer", envelope.ChatID)
+	}
+	mustGuest(t, fixture.dispatcher.AuthorizeTarget(ctx, 1, envelope))
+}
+
+// TestUndeliveredRepliesNotifyStaff proves refused replies never reach a customer
+// and are explained once in the same topic, except in topics unrelated to customers.
+func TestUndeliveredRepliesNotifyStaff(t *testing.T) {
+	for _, scenario := range []struct {
+		name, want string
+		thread     int64
+		prepare    func(guestGateFixture)
+		mutate     func(*r.Update)
+	}{
+		{name: "channel", want: "sender_identity", thread: 21, mutate: func(u *r.Update) { u.UserID, u.SenderChat = 0, &r.ChatReference{ID: -555} }},
+		{name: "deleted", want: "topic_inactive", thread: 21, prepare: func(f guestGateFixture) {
+			mustGuest(t, f.db.Model(&d.TopicMapping{}).Where("thread_id = ?", 21).Update("state", "deleted").Error)
+		}},
+		{name: "blocked", want: "not_allowed", thread: 21, prepare: func(f guestGateFixture) {
+			mustGuest(t, f.db.Create(&d.SupportBlock{BotID: 1, UserID: 43, Enabled: true, Version: 1}).Error)
+		}},
+		{name: "unrelated", thread: 99},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			fixture, _, ctx := topicReplyFixture(t)
+			if scenario.prepare != nil {
+				scenario.prepare(fixture)
+			}
+			source := topicStaffMessage(410, scenario.thread)
+			if scenario.mutate != nil {
+				scenario.mutate(&source)
+			}
+			for range 2 {
+				_, err := fixture.dispatcher.Handle(ctx, 1, source)
+				mustGuest(t, err)
+			}
+			var replies int64
+			mustGuest(t, fixture.db.Model(&rd.Delivery{}).Where("purpose = ?", "support_reply").Count(&replies).Error)
+			var notices []rd.Delivery
+			mustGuest(t, fixture.db.Where("purpose = ?", "support_reply_rejected").Find(&notices).Error)
+			if replies != 0 {
+				t.Fatal("refused reply reached the customer")
+			}
+			if scenario.want == "" {
+				if len(notices) != 0 {
+					t.Fatal("notice in an unrelated topic")
+				}
+				return
+			}
+			if len(notices) != 1 {
+				t.Fatal("notices", len(notices))
+			}
+			envelope := gateEnvelope(t, fixture, notices[0])
+			if envelope.ChatID != -100 || envelope.ThreadID != scenario.thread || !strings.Contains(envelope.BusinessRef, scenario.want) || envelope.Text == "" || strings.Contains(envelope.Text, source.Text) || strings.HasPrefix(envelope.Text, "support.") {
+				t.Fatalf("notice: %+v", envelope)
+			}
+			mustGuest(t, fixture.dispatcher.AuthorizeTarget(ctx, 1, envelope))
+			for _, forge := range []func(*r.Message){func(m *r.Message) { m.Text = "forged" }, func(m *r.Message) { m.ThreadID = 99 }} {
+				forged := envelope
+				forge(&forged)
+				if err := fixture.dispatcher.AuthorizeTarget(ctx, 1, forged); err == nil {
+					t.Fatal("forged notice authorized")
+				}
+			}
+		})
 	}
 }

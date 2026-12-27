@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import TelegramBotSelect from '@/components/telegram/TelegramBotSelect.vue'
 import TelegramIdentityMigration from './components/TelegramIdentityMigration.vue'
 import RecoverySupportReview from '@/components/telegram/RecoverySupportReview.vue'
+import RecoveryRepairItems from '@/components/telegram/RecoveryRepairItems.vue'
 import RecoveryBotRoutesEditor from '@/components/telegram/RecoveryBotRoutesEditor.vue'
 import RecoveryBotRouteSnapshot from '@/components/telegram/RecoveryBotRouteSnapshot.vue'
 import { useTelegramRecovery } from '@/composables/useTelegramRecovery'
@@ -20,7 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { formatDate } from '@/utils/format'
 
 const { t, te } = useI18n()
-const { botRoutes, can, canList, canCreate, canGroups, canBotCreate, canBots, draftKind, sourceBotID, destinationBotID, bots, botsLoading, botsError, refreshBots, items, loading, error, success, page, pageSize, total, totalPage, load, changePageSize,
+const { repairs, botRoutes, can, canList, canCreate, canGroups, canBotCreate, canBots, draftKind, sourceBotID, destinationBotID, bots, botsLoading, botsError, refreshBots, items, loading, error, success, page, pageSize, total, totalPage, load, changePageSize,
   taskBot, taskKind, taskState, searchTasks, resetTasks, botOptions,
   detail, detailOpen, detailLoading, detailError, show, steps, stepsLoading, stepsError, stepsPage, stepsPageSize, stepsTotal, stepsTotalPage, loadSteps, changeStepsPageSize,
   editorOpen, groupPurpose, groupBot, changeGroupBot, changeGroupPurpose, saving, formError, conflict, groups, groupsLoading, groupsError, groupsPage, groupsTotal, loadGroups,
@@ -132,11 +133,11 @@ onMounted(() => { void load() })
       <DialogFooter><Button variant="outline" :disabled="saving" @click="editorOpen = false">{{ t('telegramRecovery.close') }}</Button><Button :disabled="saving || !valid || (draftKind === 'bot' ? botsLoading || !canBotCreate || !canBots : groupsLoading || !canCreate || !canGroups)" @click="submit">{{ t(saving ? 'telegramRecovery.loading' : 'telegramRecovery.submit') }}</Button></DialogFooter>
     </DialogScrollContent></Dialog>
 
-    <Dialog v-model:open="detailOpen"><DialogScrollContent class="sm:max-w-5xl"><DialogHeader><DialogTitle>{{ t('telegramRecovery.detail') }} · {{ detail?.task.id }}</DialogTitle><DialogDescription>{{ t('telegramRecovery.hint') }}</DialogDescription></DialogHeader>
+    <Dialog :open="detailOpen" @update:open="open => { if (!repairs.pending.value) detailOpen = open }"><DialogScrollContent class="sm:max-w-5xl"><DialogHeader><DialogTitle>{{ t('telegramRecovery.detail') }} · {{ detail?.task.id }}</DialogTitle><DialogDescription>{{ t('telegramRecovery.hint') }}</DialogDescription></DialogHeader>
       <p v-if="detailLoading" role="status">{{ t('telegramRecovery.loading') }}</p><p v-if="detailError" role="alert" class="text-destructive">{{ detailError }}</p>
       <template v-if="detail">
         <TelegramIdentityMigration v-if="detail.task.kind === 'identity_transfer'" :key="detail.task.id" :existing-task-i-d="detail.task.id" />
-        <div class="flex items-center gap-3"><Badge :variant="membershipStatusVariant(detail.task.state)">{{ label(detail.task.state) }}</Badge><span>{{ label(detail.task.kind) }}</span><Button size="sm" variant="outline" :disabled="detailLoading || cancelling || executing || refreshingProgress" @click="refreshProgress">{{ t('telegramRecovery.refreshProgress') }}</Button></div>
+        <div class="flex items-center gap-3"><Badge :variant="membershipStatusVariant(detail.task.state)">{{ label(detail.task.state) }}</Badge><span>{{ label(detail.task.kind) }}</span><Button size="sm" variant="outline" :disabled="detailLoading || cancelling || executing || refreshingProgress || !!repairs.pending.value" @click="refreshProgress">{{ t('telegramRecovery.refreshProgress') }}</Button></div>
         <p class="text-sm text-muted-foreground">{{ t('telegramRecovery.progressHint') }}</p>
         <p v-if="detail.execution_available !== true" class="text-sm text-muted-foreground">{{ t('telegramRecovery.executionUnavailable') }}</p>
         <p v-if="['needs_review', 'partial_failed'].includes(detail.task.state)" class="text-sm text-muted-foreground">{{ t('telegramRecovery.reviewRequired') }}</p>
@@ -188,6 +189,7 @@ onMounted(() => { void load() })
           </template>
         </section>
         <RecoveryBotRouteSnapshot v-if="detail.task.kind === 'bot_replace' && detail.snapshot.bot_routes?.length" :routes="detail.snapshot.bot_routes" />
+        <RecoveryRepairItems v-if="repairs.visible.value" :model="repairs" :task="detail.task" />
         <RecoverySupportReview v-if="detailOpen && ['group_replace', 'bot_replace'].includes(detail.task.kind)" :key="detail.task.id" :task="detail.task" />
         <DialogFooter><Button v-if="canCancel(detail.task)" variant="outline" :disabled="cancelling || executing" @click="askCancel(detail.task)">{{ t('telegramRecovery.cancel') }}</Button><Button v-if="canExecute('confirm')" :disabled="executing || cancelling || refreshingProgress" @click="askExecute('confirm')">{{ t('telegramRecovery.confirm') }}</Button><Button v-if="canExecute('resume')" :disabled="executing || cancelling || refreshingProgress" @click="askExecute('resume')">{{ t(detail.task.kind === 'group_replace' && ['needs_review', 'partial_failed'].includes(detail.task.state) ? 'telegramRecovery.reviewAndResume' : 'telegramRecovery.resume') }}</Button></DialogFooter>
       </template>

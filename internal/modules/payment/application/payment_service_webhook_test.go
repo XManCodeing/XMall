@@ -15,6 +15,7 @@ import (
 	paymentdomain "github.com/XManCodeing/XMall/internal/modules/payment/domain"
 	paymentgormstore "github.com/XManCodeing/XMall/internal/modules/payment/infrastructure/gormstore"
 	delivery "github.com/XManCodeing/XMall/internal/modules/telegram/delivery/contract"
+	groupsdomain "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	runtimedomain "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
 	walletcontract "github.com/XManCodeing/XMall/internal/modules/wallet/contract"
 	walletdomain "github.com/XManCodeing/XMall/internal/modules/wallet/domain"
@@ -187,7 +188,7 @@ func TestLegacyRechargeCurrentContactAndTransactionalRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			must(db.AutoMigrate(&delivery.Event{}, &identitydomain.Identity{}, &runtimedomain.Contact{}, &runtimedomain.Instance{}))
+			must(db.AutoMigrate(&delivery.Event{}, &identitydomain.Identity{}, &runtimedomain.Contact{}, &runtimedomain.Instance{}, &groupsdomain.ModuleConfig{}))
 			svc.paymentRepo.(*paymentgormstore.Store).EnableBusinessEvents()
 			payment, recharge := createWalletRechargeFixture(t, db, constants.PaymentStatusPending, constants.WalletRechargeStatusPending)
 			if payment.SourceBotID != 0 {

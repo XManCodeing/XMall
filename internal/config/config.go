@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -309,8 +310,9 @@ type ResellerConfig struct {
 	SettlementConfirmDays int `mapstructure:"settlement_confirm_days"`
 }
 
-// Load 从 config.yml 加载配置
-func Load() *Config {
+// configure keeps preview and normal startup on the same search paths, defaults
+// and environment overrides without sharing Viper state across invocations.
+func configure(viper *viper.Viper) {
 	viper.SetConfigName("config")
 	viper.SetConfigType("yaml")
 	viper.AddConfigPath(".")     // 从当前目录查找
@@ -440,8 +442,28 @@ func Load() *Config {
 	// 环境变量支持
 	viper.AutomaticEnv()                                   // 自动读取环境变量
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_")) // 将 . 替换为 _ (例如 server.port -> SERVER_PORT)
+}
 
-	// 读取配置文件
+// LoadForStartup never logs paths or parser diagnostics to the preview protocol.
+// A missing file still allows env-only deployments. A broken file must not
+// silently select a different database via the defaults.
+func LoadForStartup() (*Config, error) {
+	v := viper.New()
+	configure(v)
+	var missing viper.ConfigFileNotFoundError
+	if err := v.ReadInConfig(); err != nil && !errors.As(err, &missing) {
+		return nil, errors.New("config_read_failed")
+	}
+	var cfg Config
+	if err := v.Unmarshal(&cfg); err != nil {
+		return nil, errors.New("config_invalid")
+	}
+	return &cfg, nil
+}
+
+// Load 保留运维子命令原有的配置加载和日志行为。
+func Load() *Config {
+	configure(viper.GetViper())
 	if err := viper.ReadInConfig(); err != nil {
 		logger.Warnw("config_file_read_failed",
 			"error", err,

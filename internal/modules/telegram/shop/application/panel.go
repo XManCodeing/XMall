@@ -187,6 +187,11 @@ func (v *view) home(ctx context.Context) error {
 	if v.panel().Text == "" {
 		v.say(text(v.actor.Locale, "use_buttons"))
 	}
+	v.homeMenu()
+	return nil
+}
+
+func (v *view) homeMenu() {
 	// The shop entry is the primary action: full width and highlighted; the
 	// rest of the menu flows in two columns around it.
 	start := len(v.panel().Buttons)
@@ -227,7 +232,6 @@ func (v *view) home(ctx context.Context) error {
 		}
 	}
 	v.columns(2, start)
-	return nil
 }
 func (v *view) help(a action) error {
 	v.state.Current = a

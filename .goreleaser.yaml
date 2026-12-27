@@ -57,6 +57,7 @@ archives:
       - ./doc/发行与升级.md
       - ./LICENSE
       - ./scripts/xmall-manager.sh
+      - ./internal/version/xmall-preview.json
     name_template: >-
       {{ .ProjectName }}_
       {{- .Tag }}_
@@ -100,6 +101,9 @@ changelog:
 
 release:
   draft: true
+  # 旧版升级器只认 latest。只允许核准的 v51 过渡版在发布时手动设为最新版。
+  # 多商户版发布草稿时也必须取消勾选「设为最新版」。
+  make_latest: false
   prerelease: auto
   footer: |
     ---
@@ -113,3 +117,4 @@ release:
 
     安装脚本需显式设置 XMALL_UPDATE_REPOSITORY={{ .Env.GITHUB_REPOSITORY }}，不会默认选择上游仓库。
     发布前请核验安装包、对应源码与第三方许可材料。
+    多商户包发布时必须取消勾选「设为最新版」；旧升级通道的最新版只允许使用经核准的 v51 过渡包。

@@ -361,8 +361,9 @@ func (store *Store) AppendPaid(ctx context.Context, orderID, paymentID uint) err
 		return c.ErrInvalid
 	}
 	event := d.PaidEvent{OrderID: orderID, PaymentID: paymentID, PaidAt: fact.PaidAt.UTC(), AvailableAt: time.Now().UTC()}
-	if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&event).Error; err != nil {
-		return err
+	created := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&event)
+	if created.Error != nil {
+		return created.Error
 	}
 	var existing d.PaidEvent
 	if err := db.Where("order_id = ?", orderID).First(&existing).Error; err != nil {
@@ -371,7 +372,10 @@ func (store *Store) AppendPaid(ctx context.Context, orderID, paymentID uint) err
 	if existing.PaymentID != paymentID || !existing.PaidAt.Equal(fact.PaidAt) {
 		return c.ErrConflict
 	}
-	slog.InfoContext(ctx, "membership paid event staged", "order_id", orderID, "payment_id", paymentID)
+	// RecoverPaid replays every historical payment each round; only log new events.
+	if created.RowsAffected != 0 {
+		slog.InfoContext(ctx, "membership paid event staged", "order_id", orderID, "payment_id", paymentID)
+	}
 	return nil
 }
 

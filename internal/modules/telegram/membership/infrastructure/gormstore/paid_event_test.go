@@ -1,6 +1,7 @@
 package gormstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"github.com/XManCodeing/XMall/internal/shared/money"
 	"github.com/shopspring/decimal"
+	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
@@ -399,6 +401,28 @@ func TestPaidEventRecoveryAllHistoryAndAnomalies(t *testing.T) {
 	}
 	var total int64
 	if err := db.Model(&d.PaidEvent{}).Count(&total).Error; err != nil || total != 2 {
+		t.Fatalf("total %d %v", total, err)
+	}
+}
+
+// TestPaidEventRecoveryLogsOnlyNewEvents keeps periodic replays from repeating the log.
+func TestPaidEventRecoveryLogsOnlyNewEvents(t *testing.T) {
+	db, paidAt := paidEventDB(t)
+	seedPaidEvent(t, db, paidAt, 1, "")
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for round := 1; round <= 3; round++ {
+		if _, count, err := New(db).RecoverPaid(context.Background(), 0, 10); err != nil || count != 1 {
+			t.Fatalf("round %d: %d %v", round, count, err)
+		}
+		if got := strings.Count(output.String(), "membership paid event staged"); got != 1 {
+			t.Fatalf("round %d logged %d times", round, got)
+		}
+	}
+	var total int64
+	if err := db.Model(&d.PaidEvent{}).Count(&total).Error; err != nil || total != 1 {
 		t.Fatalf("total %d %v", total, err)
 	}
 }

@@ -30,7 +30,7 @@ func TestSelectAssets(t *testing.T) {
 		{Name: "xmall_v1.3.1_Windows_x86_64.zip", DownloadURL: "https://github.com/win-x86"},
 	}
 
-	archiveURL, checksumURL, assetName, err := selectAssets(assets)
+	archiveURL, checksumURL, assetName, err := selectAssets(assets, archivePrefix)
 	if err != nil {
 		t.Fatalf("selectAssets returned error for suffix %s: %v", suffix, err)
 	}
@@ -58,7 +58,7 @@ func TestSelectAssetsIgnoresOtherProjects(t *testing.T) {
 		{Name: "xmall-other_v1.3.1_Darwin_arm64.tar.gz", DownloadURL: "https://github.com/all-darwin-arm"},
 		{Name: "xmall-other_v1.3.1_Darwin_x86_64.tar.gz", DownloadURL: "https://github.com/all-darwin-x86"},
 	}
-	if _, _, _, err := selectAssets(assets); err == nil {
+	if _, _, _, err := selectAssets(assets, archivePrefix); err == nil {
 		t.Fatal("expected ErrAssetNotFound when only other projects' archives are present")
 	}
 }
@@ -79,7 +79,7 @@ func TestIsChecksumAsset(t *testing.T) {
 }
 
 func TestSelectAssetsMissingPlatform(t *testing.T) {
-	_, _, _, err := selectAssets([]version.Asset{{Name: "checksums.txt", DownloadURL: "https://github.com/sums"}})
+	_, _, _, err := selectAssets([]version.Asset{{Name: "checksums.txt", DownloadURL: "https://github.com/sums"}}, archivePrefix)
 	if err == nil {
 		t.Fatal("expected error when no platform archive is present")
 	}
@@ -135,17 +135,24 @@ garbage-line
 	}
 }
 
+const testMarker = `{"protocol":1,"source_schema":51,"target_schema":51}`
+
+func extractTestBinary(archive, dest string) error {
+	return extractBinary(archive, dest, &version.Release{Preview: version.PreviewContract{Protocol: 1, SourceSchema: 51, TargetSchema: 51}})
+}
+
 func TestExtractBinary(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "release.tar.gz")
 	writeTarGz(t, archive, map[string]string{
-		"README.md":          "readme",
-		"config.yml.example": "config",
-		binaryName:           "fake-binary-content",
+		"README.md":                             "readme",
+		"config.yml.example":                    "config",
+		binaryName:                              "fake-binary-content",
+		"internal/version/" + previewMarkerName: testMarker,
 	})
 
 	dest := filepath.Join(dir, "extracted")
-	if err := extractBinary(archive, dest); err != nil {
+	if err := extractTestBinary(archive, dest); err != nil {
 		t.Fatalf("extractBinary: %v", err)
 	}
 
@@ -163,26 +170,26 @@ func TestExtractBinaryMissingEntry(t *testing.T) {
 	archive := filepath.Join(dir, "release.tar.gz")
 	writeTarGz(t, archive, map[string]string{"README.md": "readme"})
 
-	if err := extractBinary(archive, filepath.Join(dir, "extracted")); err == nil {
+	if err := extractTestBinary(archive, filepath.Join(dir, "extracted")); err == nil {
 		t.Fatal("expected error when archive has no binary entry")
 	}
 }
 
-// TestExtractBinaryIgnoresPathTraversal 归档内的 ../ 路径不能影响写入位置：
-// 目标路径由调用方指定，只按 basename 匹配条目。
-func TestExtractBinaryIgnoresPathTraversal(t *testing.T) {
+// TestExtractBinaryRejectsPathTraversal 伪装成同名条目的路径不得作为候选。
+func TestExtractBinaryRejectsPathTraversal(t *testing.T) {
 	dir := t.TempDir()
 	archive := filepath.Join(dir, "release.tar.gz")
 	writeTarGz(t, archive, map[string]string{
 		"../../../tmp/" + binaryName: "evil",
+		previewMarkerName:            testMarker,
 	})
 
 	dest := filepath.Join(dir, "extracted")
-	if err := extractBinary(archive, dest); err != nil {
-		t.Fatalf("extractBinary: %v", err)
+	if err := extractTestBinary(archive, dest); err == nil {
+		t.Fatal("accepted traversal path as binary")
 	}
-	if _, err := os.Stat(dest); err != nil {
-		t.Fatalf("binary was not written to the requested destination: %v", err)
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatal("wrote invalid binary")
 	}
 }
 
@@ -198,7 +205,7 @@ func TestExtractBinaryRejectsOversizedEntry(t *testing.T) {
 	})
 
 	dest := filepath.Join(dir, "extracted")
-	err := extractBinary(archive, dest)
+	err := extractTestBinary(archive, dest)
 	if err == nil {
 		t.Fatal("expected an error for an oversized binary entry")
 	}
@@ -220,7 +227,7 @@ func TestExtractBinaryRejectsTruncatedEntry(t *testing.T) {
 	})
 
 	dest := filepath.Join(dir, "extracted")
-	if err := extractBinary(archive, dest); err == nil {
+	if err := extractTestBinary(archive, dest); err == nil {
 		t.Fatal("expected an error for a truncated binary entry")
 	}
 	if _, statErr := os.Stat(dest); !os.IsNotExist(statErr) {
@@ -234,7 +241,7 @@ func TestExtractBinaryRejectsEmptyEntry(t *testing.T) {
 	archive := filepath.Join(dir, "release.tar.gz")
 	writeTarGz(t, archive, map[string]string{binaryName: ""})
 
-	if err := extractBinary(archive, filepath.Join(dir, "extracted")); err == nil {
+	if err := extractTestBinary(archive, filepath.Join(dir, "extracted")); err == nil {
 		t.Fatal("expected an error for an empty binary entry")
 	}
 }

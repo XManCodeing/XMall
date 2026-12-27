@@ -86,7 +86,7 @@ func (s *Store) ResolveNativeReply(ctx context.Context, bot uint, update r.Updat
 // validDownstreamSource validates the observed group/topic and optional reply.
 // Commands are checked separately so an explicit internal note can retain them.
 func validDownstreamSource(update r.Update) bool {
-	if update.Private || update.ChatID >= 0 || update.UserID <= 0 || update.SenderChat != nil || update.ThreadID <= 0 || !update.IsTopicMessage || update.Type != "message" || update.MessageKind == "service" || update.TopicService != nil {
+	if update.Private || update.ChatID >= 0 || ((update.UserID <= 0 || update.SenderChat != nil) && !c.AnonymousAdmin(update)) || update.ThreadID <= 0 || !update.IsTopicMessage || update.Type != "message" || update.MessageKind == "service" || update.TopicService != nil {
 		return false
 	}
 	return update.Reply == nil || (update.Reply.MessageID > 0 && update.Reply.ChatID == update.ChatID && (update.Reply.ThreadID == 0 || update.Reply.ThreadID == update.ThreadID))

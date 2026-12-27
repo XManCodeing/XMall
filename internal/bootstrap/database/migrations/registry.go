@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"github.com/XManCodeing/XMall/internal/bootstrap/database/preview"
 	"github.com/XManCodeing/XMall/internal/constants"
 	affiliatedomain "github.com/XManCodeing/XMall/internal/modules/affiliate/domain"
 	apicredentialdomain "github.com/XManCodeing/XMall/internal/modules/apicredential/domain"
@@ -76,7 +77,7 @@ func migrateMembershipRefundRequests(db *gorm.DB) error {
 // schemaVersion tracks schema/data contracts, including explicitly recorded store safety upgrades,
 // not runner implementation changes. For vN: update the current-model baseline when
 // needed AND append the targeted vN step; behavior-only steps must preserve all data.
-const schemaVersion int64 = 50
+const schemaVersion int64 = 51
 const migrationLockName = "dujiao_next_schema_migration"
 const migrationAdvisoryKey int64 = 0x64756a69616f
 
@@ -141,6 +142,12 @@ var schemaSteps = []migrationStep{
 	{version: 48, name: "membership proactive idle scan safety", run: migrateAuditSafetyContracts},
 	{version: 49, name: "private membership channel targets", run: migrateMembershipChannelTargets},
 	{version: 50, name: "telegram instance scoped admin reads", run: migrateAuditSafetyContracts},
+	{version: 51, name: "task-scoped telegram bot drain attestations", run: migrateTelegramDrainAttestations},
+}
+
+// Existing recovery tasks and the supervisor exit ledger are never rewritten.
+func migrateTelegramDrainAttestations(db *gorm.DB) error {
+	return migrateModelsWithProgress(db, &runtimedomain.DrainAttestation{})
 }
 
 // migrateMembershipChannelTargets keeps existing targets as groups without inferring kind from chat IDs.
@@ -466,8 +473,25 @@ func migrateTelegramBusinessDelivery(db *gorm.DB) error {
 	)
 }
 
+// AutoMigrate runs the registry for callers without a binary update lifecycle.
+// Server startup must use MigrateForStartup for both API and worker processes.
 func AutoMigrate() error {
 	return runSchemaMigrations(gormdb.DB, schemaVersion, migrateSchema, schemaSteps...)
+}
+
+// MigrateForStartup rechecks the exact startup plan on the lock owner. The
+// rollback guard must be durable before even a CREATE TABLE IF NOT EXISTS.
+func MigrateForStartup(report preview.Report, markStarted func() error) error {
+	if markStarted == nil || report.TargetSchema != schemaVersion {
+		return errors.New("missing migration guard or mismatched preview target")
+	}
+	beforeWrite := func(locked *gorm.DB) error {
+		if err := report.RecheckLocked(locked.Statement.Context, locked.Statement.ConnPool, locked.Dialector.Name()); err != nil {
+			return fmt.Errorf("locked migration preflight: %w", err)
+		}
+		return markStarted()
+	}
+	return runSchemaMigrationsWithGate(gormdb.DB, schemaVersion, migrateSchema, beforeWrite, schemaSteps...)
 }
 
 func validateMigrationSteps(target int64, baseline func(*gorm.DB) error, steps []migrationStep) error {
@@ -489,6 +513,10 @@ func validateMigrationSteps(target int64, baseline func(*gorm.DB) error, steps [
 // after EACH step on the lock-owning connection. SQLite's outer transaction rolls
 // back the entire attempt; MySQL/Postgres retain completed steps on later failure.
 func runSchemaMigrations(db *gorm.DB, target int64, baseline func(*gorm.DB) error, steps ...migrationStep) error {
+	return runSchemaMigrationsWithGate(db, target, baseline, nil, steps...)
+}
+
+func runSchemaMigrationsWithGate(db *gorm.DB, target int64, baseline func(*gorm.DB) error, beforeWrite func(*gorm.DB) error, steps ...migrationStep) error {
 	if db == nil {
 		return errors.New("database is not initialized")
 	}
@@ -500,6 +528,11 @@ func runSchemaMigrations(db *gorm.DB, target int64, baseline func(*gorm.DB) erro
 	db = db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Warn)})
 	return withMigrationLock(db, func(locked *gorm.DB) error {
 		log.Printf("schema migration: lock acquired after %s", time.Since(started))
+		if beforeWrite != nil {
+			if err := beforeWrite(locked); err != nil {
+				return err
+			}
+		}
 		if err := locked.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
 			version BIGINT NOT NULL PRIMARY KEY, completed_at VARCHAR(40) NOT NULL
 		)`).Error; err != nil {
@@ -793,6 +826,7 @@ func migrateSchema(db *gorm.DB) error {
 		&broadcastdomain.Broadcast{},
 		&runtimedomain.Instance{},
 		&runtimedomain.GenerationExit{},
+		&runtimedomain.DrainAttestation{},
 		&runtimedomain.Contact{},
 		&runtimedomain.Inbox{},
 		&runtimedomain.Session{},

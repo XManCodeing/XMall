@@ -267,7 +267,7 @@ func acquireStartupGuardAt(execPath, currentVersion string) (*StartupGuard, erro
 	}, nil
 }
 
-// MarkMigrationStarted 必须紧挨在 AutoMigrate 之前调用。状态持久化失败时调用方
+// MarkMigrationStarted 必须在迁移锁内复核通过后、首次迁移写入前调用。状态持久化失败时调用方
 // 必须停止启动，绝不能在元数据仍显示“安全”的情况下继续修改数据库。
 func (g *StartupGuard) MarkMigrationStarted() error {
 	if g == nil || !g.active || g.released {

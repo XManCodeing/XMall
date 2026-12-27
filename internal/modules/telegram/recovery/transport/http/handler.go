@@ -25,6 +25,7 @@ type Handler struct {
 	service   *a.Service
 	execution Execution
 	support   c.SupportManagement
+	repairs   c.RepairManagement
 }
 
 // New receives the assembled service and returns an HTTP adapter without side effects.
@@ -35,6 +36,7 @@ func New(service *a.Service) *Handler { return &Handler{service: service} }
 func RegisterRoutes(admin gin.IRoutes, handler *Handler) {
 	handler.registerIdentity(admin)
 	handler.registerSupport(admin)
+	handler.registerRepairs(admin)
 	if handler.service != nil && handler.service.Bots != nil {
 		admin.POST("/telegram-bot/recovery/bot-preflight", handler.PreviewBot)
 	}

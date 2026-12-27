@@ -3,6 +3,8 @@ package gormstore
 import (
 	"github.com/XManCodeing/XMall/internal/crypto"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
+	"gorm.io/gorm"
+	"strings"
 	"testing"
 	"time"
 )
@@ -218,5 +220,59 @@ func TestCleanupRetainsDeduplicationAndPendingPayload(t *testing.T) {
 	must(t, db.Model(&d.Inbox{}).Count(&count).Error)
 	if count != 2 {
 		t.Fatal("dedup tombstones removed")
+	}
+}
+
+// TestQueueLocksOnlyByPrimaryKey guards against MySQL deadlocks between bots:
+// claims and cleanup must not lock ranges of the status indexes all bots share.
+func TestQueueLocksOnlyByPrimaryKey(t *testing.T) {
+	store, db, ctx, bot := setup(t)
+	past, old := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(-8*24*time.Hour)
+	must(t, db.Create(&[]d.Delivery{
+		{BotID: bot.ID, Key: "lapsed", Status: "processing", Operation: "send", Claim: "a", ClaimedUntil: &past, AvailableAt: past},
+		{BotID: bot.ID, Key: "ready", Status: "pending", Operation: "send", AvailableAt: past},
+		{BotID: bot.ID, Key: "old", Status: "sent", PayloadCipher: "x", AvailableAt: past, UpdatedAt: old},
+	}).Error)
+	must(t, db.Create(&d.Session{BotID: bot.ID, TelegramUserID: 1, ChatID: 1, Version: 1, DataCipher: "x", ExpiresAt: past}).Error)
+	must(t, db.Create(&[]d.Inbox{
+		{BotID: bot.ID, UpdateID: 1, Status: "done", PayloadCipher: "x", AvailableAt: past},
+	}).Error)
+	seen := map[string]int{}
+	check := func(tx *gorm.DB) {
+		table := tx.Statement.Table
+		_, locking := tx.Statement.Clauses["FOR"]
+		sql := tx.Statement.SQL.String()
+		if table == "telegram_bot_instances" || (!locking && !strings.HasPrefix(sql, "UPDATE")) {
+			return
+		}
+		seen[table]++
+		if !strings.Contains(sql, "id = ?") && !strings.Contains(sql, "`id` = ?") || strings.Count(sql, "id = ?")+strings.Count(sql, "`id` = ?") == strings.Count(sql, "bot_id = ?") {
+			t.Errorf("lock is not scoped to a primary key: %s", sql)
+		}
+	}
+	must(t, db.Callback().Query().After("gorm:query").Register("test:lock_query", check))
+	must(t, db.Callback().Update().After("gorm:update").Register("test:lock_update", check))
+	must(t, store.Cleanup(ctx, bot.ID))
+	must(t, db.Create(&[]d.Inbox{
+		{BotID: bot.ID, UpdateID: 2, Status: "processing", LastError: "update execution started", ClaimedUntil: &past, AvailableAt: past},
+		{BotID: bot.ID, UpdateID: 3, Status: "retry", Attempts: 8, AvailableAt: past},
+		{BotID: bot.ID, UpdateID: 4, Status: "pending", AvailableAt: past},
+	}).Error)
+	delivery, err := store.ClaimDelivery(ctx, bot.ID, "claim", time.Now().Add(time.Minute))
+	must(t, err)
+	inbox, err := store.ClaimInbox(ctx, bot.ID, "claim", time.Now().Add(time.Minute))
+	must(t, err)
+	if delivery == nil || delivery.Key != "ready" || inbox == nil || inbox.UpdateID != 4 {
+		t.Fatalf("wrong claims: %+v %+v", delivery, inbox)
+	}
+	var states []string
+	must(t, db.Model(&d.Inbox{}).Where("bot_id = ?", bot.ID).Order("update_id").Pluck("status", &states).Error)
+	if strings.Join(states, ",") != "done,unknown,failed,processing" {
+		t.Fatalf("inbox states: %v", states)
+	}
+	for _, table := range []string{"telegram_bot_deliveries", "telegram_bot_inbox", "telegram_bot_sessions"} {
+		if seen[table] == 0 {
+			t.Fatalf("no locking statement observed on %s", table)
+		}
 	}
 }

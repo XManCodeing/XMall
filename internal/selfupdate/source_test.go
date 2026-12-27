@@ -36,7 +36,7 @@ func TestSelectAssetsRejectsAmbiguity(t *testing.T) {
 	archive := version.Asset{Name: archivePrefix + "v1.2.3" + PlatformAssetSuffix(), DownloadURL: "https://github.com/archive"}
 	checksum := version.Asset{Name: "checksums.txt", DownloadURL: "https://github.com/sums"}
 	for _, assets := range [][]version.Asset{{archive, archive, checksum}, {archive, checksum, checksum}} {
-		if _, _, _, err := selectAssets(assets); err == nil {
+		if _, _, _, err := selectAssets(assets, archivePrefix); err == nil {
 			t.Fatal("ambiguous release assets accepted")
 		}
 	}

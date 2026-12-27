@@ -187,7 +187,7 @@ func TestBotRecoveryModulesPreservesIndependentProofs(t *testing.T) {
 		calls = append(calls, "support")
 		return []botreplacement.ModuleProof{{Module: "support", Receipt: "support-receipt", Remaining: 2, Unknown: 1}}, nil
 	})
-	proofs, err := (botRecoveryModules{member, support}).ContinueBot(context.Background(), request)
+	proofs, err := (botRecoveryModules{membership: member, support: support}).ContinueBot(context.Background(), request)
 	if err != nil || len(proofs) != 2 || strings.Join(calls, ",") != "membership,support" {
 		t.Fatalf("independent modules not executed: %+v %v %v", proofs, calls, err)
 	}
@@ -198,12 +198,12 @@ func TestBotRecoveryModulesPreservesIndependentProofs(t *testing.T) {
 	failure := recoveryModuleFunc(func(context.Context, botreplacement.ModuleRequest) ([]botreplacement.ModuleProof, error) {
 		return nil, injected
 	})
-	for _, modules := range []botRecoveryModules{{member, failure}, {failure, support}} {
+	for _, modules := range []botRecoveryModules{{membership: member, support: failure}, {membership: failure, support: support}} {
 		if result, err := modules.ContinueBot(context.Background(), request); !errors.Is(err, injected) || len(result) != 0 {
 			t.Fatalf("module failure produced usable evidence: %+v %v", result, err)
 		}
 	}
-	for _, modules := range []botRecoveryModules{{member, nil}, {nil, support}} {
+	for _, modules := range []botRecoveryModules{{membership: member}, {support: support}} {
 		if _, err := modules.ContinueBot(context.Background(), request); !errors.Is(err, botreplacement.ErrContinuationRequired) {
 			t.Fatalf("missing module did not fail closed: %v", err)
 		}

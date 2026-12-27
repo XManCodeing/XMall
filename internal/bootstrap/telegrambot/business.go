@@ -157,6 +157,10 @@ type UpdateModules struct {
 	Profiles interface {
 		Sync(context.Context, runtime.Update) error
 	}
+	// Duties marks bots that only relay consultations. Nil keeps every bot selling.
+	Duties interface {
+		SupportOnly(context.Context, uint) (bool, error)
+	}
 	Support           SupportIngress
 	SupportCallbacks  UpdateReceiver
 	SupportOperations SupportOperations
@@ -233,7 +237,7 @@ func (d *UpdateDispatcher) Handle(ctx context.Context, bot uint, u runtime.Updat
 			if !privateUpdate(u) || d.shop == nil {
 				return nil, nil
 			}
-			return d.shop.Handle(ctx, bot, u)
+			return d.handleShop(ctx, bot, u)
 		case strings.HasPrefix(u.CallbackData, supportcontract.OperationCallbackPrefix):
 			return receiveUpdate(ctx, d.modules.SupportOperations, bot, u)
 		case strings.HasPrefix(u.CallbackData, "support:"):
@@ -267,7 +271,7 @@ func (d *UpdateDispatcher) Handle(ctx context.Context, bot uint, u runtime.Updat
 		return nil, nil
 	}
 	if strings.HasPrefix(strings.TrimSpace(u.Text), "/") {
-		return receiveUpdate(ctx, d.shop, bot, u)
+		return d.handleShop(ctx, bot, u)
 	}
 	// Missing classification capability fails closed instead of leaking an old code.
 	if d.legacy == nil {
@@ -286,12 +290,47 @@ func (d *UpdateDispatcher) Handle(ctx context.Context, bot uint, u runtime.Updat
 			return d.modules.Support.Handle(ctx, bot, u)
 		}
 	}
+	if messages, handled, err := d.supportOnly(ctx, bot, u); handled || err != nil {
+		return messages, err
+	}
 	if fallback, ok := d.shop.(interface {
 		HandleSupportUnavailable(context.Context, uint, runtime.Update) ([]runtime.Message, error)
 	}); ok {
 		return fallback.HandleSupportUnavailable(ctx, bot, u)
 	}
 	return receiveUpdate(ctx, d.shop, bot, u)
+}
+
+// handleShop routes storefront commands and buttons unless the bot does not sell.
+func (d *UpdateDispatcher) handleShop(ctx context.Context, bot uint, u runtime.Update) ([]runtime.Message, error) {
+	if messages, handled, err := d.supportOnly(ctx, bot, u); handled || err != nil {
+		return messages, err
+	}
+	return receiveUpdate(ctx, d.shop, bot, u)
+}
+
+func (d *UpdateDispatcher) supportOnly(ctx context.Context, bot uint, u runtime.Update) ([]runtime.Message, bool, error) {
+	if d.modules.Duties == nil {
+		return nil, false, nil
+	}
+	only, err := d.modules.Duties.SupportOnly(ctx, bot)
+	if err != nil || !only {
+		return nil, false, err
+	}
+	shop, ok := d.shop.(interface {
+		HandleSupportOnly(context.Context, uint, runtime.Update, bool) ([]runtime.Message, error)
+	})
+	if !ok {
+		return nil, true, nil
+	}
+	ready := false
+	if d.modules.Support != nil {
+		if ready, err = d.modules.Support.ReadyEnabled(ctx, bot); err != nil {
+			return nil, true, err
+		}
+	}
+	messages, err := shop.HandleSupportOnly(ctx, bot, u, ready)
+	return messages, true, err
 }
 
 // PrepareSupportOperation uses an unmodified trusted update and explicit operation intent.

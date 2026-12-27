@@ -17,6 +17,26 @@ type SupportMembers interface {
 	AuthorizeSupportMember(context.Context, uint, int64, int64, uint64) error
 }
 
+// AnonymousAdmin reports a message sent as the group itself. Telegram only lets
+// administrators do that and hides who wrote it, so the actor is recorded as zero.
+func AnonymousAdmin(update r.Update) bool {
+	return update.UserID == 0 && update.ChatID < 0 && update.SenderChat != nil && update.SenderChat.ID == update.ChatID
+}
+
+// Reply notice reasons are fixed categories, never message content.
+const (
+	ReplySenderIdentity = "sender_identity"
+	ReplyTopicInactive  = "topic_inactive"
+	ReplyNotAllowed     = "not_allowed"
+)
+
+// ReplyNotices tells staff in the same topic that a reply was not delivered.
+// RejectionReason returns "" for topics that never belonged to a customer.
+type ReplyNotices interface {
+	RejectionReason(context.Context, uint, r.Update) (string, error)
+	RejectionNotice(context.Context, uint, r.Update, string, uint64, time.Time) (*r.DeliveryRequest, error)
+}
+
 // DownstreamCommand reports whether observed text/caption is a bot command.
 // Such messages are control-plane inputs, never customer-facing replies.
 func DownstreamCommand(update r.Update) bool {

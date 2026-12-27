@@ -65,7 +65,9 @@ func (store *Store) CompleteBotInventory(ctx context.Context, input c.BotRecover
 			if err := botFence(tx, request); err != nil {
 				return err
 			}
-			if err := scanHistorical(tx, botScope(request)); err != nil {
+			scope := botScope(request)
+			scope.panelDecision = store.panelDecision
+			if err := scanHistorical(tx, scope); err != nil {
 				return err
 			}
 			var remaining, unknown int64
@@ -88,6 +90,7 @@ func (store *Store) CompleteBotInventory(ctx context.Context, input c.BotRecover
 				return err
 			}
 			scope := scanRequest{Request: Request{TaskID: input.Identity.TaskID, TargetID: target, OldChatID: route.ChatID, NewChatID: route.ChatID, OldRouteVersion: route.RouteVersion, NewRouteVersion: route.RouteVersion + 1}, OldBotID: input.Identity.OldBotID, NewBotID: input.Identity.NewBotID}
+			scope.panelDecision = store.panelDecision
 			if err := scanHistorical(tx, scope); err != nil {
 				return err
 			}
@@ -101,7 +104,7 @@ func (store *Store) CompleteBotInventory(ctx context.Context, input c.BotRecover
 			out.Remaining += uint64(remaining)
 			out.Unknown += uint64(unknown)
 		}
-		if err := modulePending(tx, input, len(membership) == 0, &out); err != nil {
+		if err := store.modulePending(tx, input, len(membership) == 0, &out); err != nil {
 			return err
 		}
 		out.Complete = out.Remaining == 0 && out.Unknown == 0
@@ -164,7 +167,7 @@ func historicalHandoff(tx *gorm.DB, input c.BotRecoveryInventory, target uint, r
 }
 
 // modulePending inventories reminders and targetless encrypted panel liabilities.
-func modulePending(tx *gorm.DB, input c.BotRecoveryInventory, empty bool, out *c.BotRouteRecoveryResult) error {
+func (store *Store) modulePending(tx *gorm.DB, input c.BotRecoveryInventory, empty bool, out *c.BotRouteRecoveryResult) error {
 	var pending int64
 	if err := tx.Model(&d.Reminder{}).Where("bot_id IN ? AND state NOT IN ?", []uint{input.Identity.OldBotID, input.Identity.NewBotID}, []string{"sent", "cancelled", "failed", "superseded"}).Count(&pending).Error; err != nil {
 		return err
@@ -175,10 +178,24 @@ func modulePending(tx *gorm.DB, input c.BotRecoveryInventory, empty bool, out *c
 	}
 	out.Unknown += uint64(pending)
 	if empty {
-		if err := tx.Table("telegram_bot_deliveries").Where("bot_id IN ? AND purpose = ? AND status NOT IN ?", []uint{input.Identity.OldBotID, input.Identity.NewBotID}, "panel", []string{"sent", "failed", "superseded"}).Count(&pending).Error; err != nil {
+		var rows []struct {
+			ID     uint
+			Status string
+		}
+		if err := tx.Table("telegram_bot_deliveries").Select("id, status").Where("bot_id IN ? AND purpose = ? AND (status IS NULL OR status NOT IN ?)", []uint{input.Identity.OldBotID, input.Identity.NewBotID}, "panel", []string{"sent", "failed", "superseded"}).Find(&rows).Error; err != nil {
 			return err
 		}
-		out.Unknown += uint64(pending)
+		scope := botScope(input.Identity)
+		scope.panelDecision = store.panelDecision
+		for _, row := range rows {
+			state, err := panelState(tx, scope, row.ID, row.Status)
+			if err != nil {
+				return err
+			}
+			if state != "resolved" {
+				out.Unknown++
+			}
+		}
 	}
 	return nil
 }
@@ -231,6 +248,9 @@ func scanHistorical(tx *gorm.DB, scope scanRequest) error {
 func checkInventory(tx *gorm.DB, input c.BotRecoveryInventory) (map[uint]c.BotRecoveryRoute, error) {
 	if err := runtimeFences(tx, input.Identity); err != nil {
 		return nil, err
+	}
+	if len(input.Current) > 100 || len(input.History) > 100 {
+		return nil, c.ErrInvalid
 	}
 	current := map[uint]c.BotRecoveryRoute{}
 	history := map[string]c.BotRecoveryRoute{}

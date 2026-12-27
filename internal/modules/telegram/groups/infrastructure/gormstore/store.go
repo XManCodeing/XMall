@@ -240,7 +240,7 @@ func (s *Store) Modules(ctx context.Context, bot uint) ([]c.ModuleView, error) {
 		 AND ((t.target_kind = 'group' AND t.obs_chat_type = 'supergroup') OR
 		      (t.target_kind = 'channel' AND t.purpose = 'membership' AND t.obs_chat_type = 'channel' AND t.obs_channel_visibility = 'private'))
 		 AND t.obs_route_version = t.route_version AND t.obs_observed_at > ?
-		 THEN ? ELSE ? END AS enabled`, true, true, "ready", "", time.Now().UTC().Add(-5*time.Minute), true, false).
+		 THEN TRUE ELSE FALSE END AS enabled`, true, true, "ready", "", time.Now().UTC().Add(-5*time.Minute)).
 		Joins("LEFT JOIN telegram_group_targets AS t ON t.id = m.target_id").
 		Where("m.bot_instance_id = ?", bot).Order("m.partition ASC").Scan(&rows).Error
 	for i := range rows {
@@ -248,6 +248,24 @@ func (s *Store) Modules(ctx context.Context, bot uint) ([]c.ModuleView, error) {
 	}
 	return rows, err
 }
+
+// checkSupportOnly requires a bound support group and no active membership
+// target, whose purchase links need the storefront.
+func checkSupportOnly(tx *gorm.DB, bot uint) error {
+	var support, membership int64
+	if err := tx.Model(&d.ModuleConfig{}).Where("bot_instance_id = ? AND enabled = ? AND target_id > 0", bot, true).
+		Where(clause.Eq{Column: clause.Column{Name: "partition"}, Value: "support"}).Count(&support).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&d.Target{}).Where("bot_instance_id = ? AND purpose = ? AND enabled = ?", bot, "membership", true).Count(&membership).Error; err != nil {
+		return err
+	}
+	if support == 0 || membership != 0 {
+		return c.ErrCapability
+	}
+	return nil
+}
+
 func (s *Store) SaveModule(ctx context.Context, v *d.ModuleConfig, version uint64) error {
 	return result(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := s.guardBotRecovery(tx, v.BotInstanceID); err != nil {
@@ -256,7 +274,13 @@ func (s *Store) SaveModule(ctx context.Context, v *d.ModuleConfig, version uint6
 		if err := guardRecoveryModule(tx, v); err != nil {
 			return err
 		}
-		if v.Enabled {
+		if v.Partition == c.ModuleShop {
+			if !v.Enabled {
+				if err := checkSupportOnly(tx, v.BotInstanceID); err != nil {
+					return err
+				}
+			}
+		} else if v.Enabled {
 			var target d.Target
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, v.TargetID).Error; err != nil {
 				return err
@@ -276,7 +300,10 @@ func (s *Store) SaveModule(ctx context.Context, v *d.ModuleConfig, version uint6
 			}
 			return nil
 		}
-		r := tx.Model(&d.ModuleConfig{}).Where("bot_instance_id = ? AND partition = ? AND version = ?", v.BotInstanceID, v.Partition, version).Updates(map[string]any{"enabled": v.Enabled, "target_id": v.TargetID, "version": v.Version, "updated_by": v.UpdatedBy})
+		r := tx.Model(&d.ModuleConfig{}).
+			Where("bot_instance_id = ? AND version = ?", v.BotInstanceID, version).
+			Where(clause.Eq{Column: clause.Column{Name: "partition"}, Value: v.Partition}).
+			Updates(map[string]any{"enabled": v.Enabled, "target_id": v.TargetID, "version": v.Version, "updated_by": v.UpdatedBy})
 		if r.Error != nil {
 			return r.Error
 		}

@@ -12,6 +12,7 @@ import (
 	membershipaccess "github.com/XManCodeing/XMall/internal/bootstrap/telegrammembershipaccess"
 	"github.com/XManCodeing/XMall/internal/bootstrap/telegrammembershipaccess/proactive"
 	membershipbridge "github.com/XManCodeing/XMall/internal/bootstrap/telegrammembershiprecovery"
+	repair "github.com/XManCodeing/XMall/internal/bootstrap/telegramrepair"
 	supportbridge "github.com/XManCodeing/XMall/internal/bootstrap/telegramsupportrecovery"
 	auditlogapp "github.com/XManCodeing/XMall/internal/modules/auditlog/application"
 	fulfillmentcontract "github.com/XManCodeing/XMall/internal/modules/fulfillment/contract"
@@ -261,6 +262,7 @@ func (c *Container) initMembershipGroupRecovery(platform *membershipapi.Access, 
 // botRecoveryModules combines independent business proofs without declaring completion.
 // The parent validates all receipts and counters before releasing either runtime fence.
 type botRecoveryModules struct {
+	repairs    *botbridge.Repairs
 	membership botreplacement.Modules
 	support    botreplacement.Modules
 }
@@ -270,6 +272,11 @@ type botRecoveryModules struct {
 func (modules botRecoveryModules) ContinueBot(ctx context.Context, request botreplacement.ModuleRequest) ([]botreplacement.ModuleProof, error) {
 	if modules.membership == nil || modules.support == nil {
 		return nil, botreplacement.ErrContinuationRequired
+	}
+	if modules.repairs != nil {
+		if err := modules.repairs.SupersedeExpired(ctx, request); err != nil {
+			return nil, err
+		}
 	}
 	var proofs []botreplacement.ModuleProof
 	for _, module := range []botreplacement.Modules{modules.membership, modules.support} {
@@ -298,12 +305,14 @@ func (c *Container) initBotRecoveryModules(platform *membershipapi.Access, ident
 		slog.Error("telegram bot recovery store assembly failed", "error", err)
 		return nil
 	}
+	store.WithPanelDecision(repair.PanelAccepted)
 	recoverer, err := membershipbridge.NewBotAdmission(store, platform, c.TelegramRecovery.Store, c.authorizeGroupRecovery, identity)
 	if err != nil {
 		slog.Error("telegram bot recovery membership assembly failed", "error", err)
 		return nil
 	}
 	c.TelegramRecovery.Bots.Modules = botRecoveryModules{
+		repairs:    &botbridge.Repairs{DB: gormdb.DB, Manager: c.TelegramBotManager, Authorize: c.authorizeSupportPermission},
 		membership: &membershipbridge.Modules{Store: store, Recovery: recoverer},
 		support:    supportbridge.New(gormdb.DB, c.TelegramBotManager, runtimeapi.Adapter{}, c.authorizeGroupRecovery),
 	}
@@ -375,6 +384,14 @@ func (container *Container) initGroupRecovery(store runtimecontract.Store) {
 func (container *Container) TelegramRecoveryHandler() *recoveryhttp.Handler {
 	handler := recoveryhttp.New(container.TelegramRecovery)
 	handler.WithSupportManagement(container.TelegramSupportRecovery)
+	var leases runtimecontract.Leaser
+	if container.TelegramBotLeaseClient != nil {
+		leases = runtimeapi.Leaser{Client: container.TelegramBotLeaseClient}
+	}
+	handler.WithRepairManagement(&botbridge.Repairs{
+		DB: gormdb.DB, Manager: container.TelegramBotManager, Leases: leases,
+		Authorize: container.authorizeSupportPermission,
+	})
 	if executor := container.TelegramGroupRecovery; executor != nil {
 		handler.WithExecution(recoveryhttp.Execution{Confirm: executor.Confirm, Resume: executor.Resume, Available: executor.Available})
 	}
@@ -436,6 +453,7 @@ func (c *Container) initTelegramBot() {
 	supportRuntime := telegrambootstrap.NewSupportRuntime(supportStore, store, store, c.TelegramBotManager, c.TelegramGroups)
 	updates := telegrambootstrap.NewUpdateDispatcher(shop, shop, telegrambootstrap.UpdateModules{
 		Profiles: telegrambootstrap.EventProfileSync{Auth: c.UserAuthService},
+		Duties:   c.TelegramGroups,
 		Support:  support, SupportCallbacks: support, GroupMessages: supportRuntime.Replies,
 		SupportOperations: supportRuntime.Operations,
 		Targets: map[runtimecontract.TargetType]runtimecontract.TargetAuthorizer{

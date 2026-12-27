@@ -10,6 +10,7 @@ import (
 
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
+	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -263,6 +264,28 @@ func (s *Store) Accept(ctx context.Context, id uint, generation uint64, rows []d
 func lockBot(tx *gorm.DB, id uint) error {
 	return tx.Model(&d.Instance{}).Where("id = ?", id).UpdateColumn("generation", gorm.Expr("generation")).Error
 }
+
+// expireInboxClaims quarantines or fails this bot's lapsed updates; the caller holds
+// the bot lock. Rows are located without locks and re-checked when written by id.
+func expireInboxClaims(tx *gorm.DB, bot uint, now time.Time) error {
+	const lapsed = "(claimed_until IS NULL OR claimed_until <= ?)"
+	var ids []uint
+	if err := tx.Model(&d.Inbox{}).Where("bot_id = ? AND ((status = ? AND "+lapsed+") OR (status IN ? AND attempts >= ?))", bot, "processing", now, []string{"pending", "retry"}, 8).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		// A lost worker may have crossed the business-action boundary. The
+		// durable marker prevents replay even when panic outcome writes failed.
+		if err := tx.Model(&d.Inbox{}).Where("id = ? AND bot_id = ? AND status = ? AND last_error = ? AND "+lapsed, id, bot, "processing", "update execution started", now).Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "update processing outcome unknown"}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&d.Inbox{}).Where("id = ? AND bot_id = ? AND attempts >= ? AND (status IN ? OR (status = ? AND "+lapsed+"))", id, bot, 8, []string{"pending", "retry"}, "processing", now).Updates(map[string]any{"status": "failed", "claim": "", "claimed_until": nil, "last_error": "update processing failed"}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) ClaimInbox(ctx context.Context, bot uint, claim string, until time.Time) (*d.Inbox, error) {
 	if claim == "" || !until.After(time.Now()) {
 		return nil, c.ErrConflict
@@ -270,22 +293,23 @@ func (s *Store) ClaimInbox(ctx context.Context, bot uint, claim string, until ti
 	until = until.UTC()
 	var row d.Inbox
 	found := false
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
+		row, found = d.Inbox{}, false
 		if err := lockBot(tx, bot); err != nil {
 			return err
 		}
 		if err := guardRecoveryLocked(tx, bot); err != nil {
 			return err
 		}
-		// A lost worker may have crossed the business-action boundary. The
-		// durable marker prevents replay even when panic outcome writes failed.
-		if err := tx.Model(&d.Inbox{}).Where("bot_id = ? AND status = ? AND last_error = ? AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", "update execution started", time.Now().UTC()).Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "update processing outcome unknown"}).Error; err != nil {
+		if err := expireInboxClaims(tx, bot, time.Now().UTC()); err != nil {
 			return err
 		}
-		if err := tx.Model(&d.Inbox{}).Where("bot_id = ? AND attempts >= ? AND (status IN ? OR (status = ? AND (claimed_until IS NULL OR claimed_until <= ?)))", bot, 8, []string{"pending", "retry"}, "processing", time.Now().UTC()).Updates(map[string]any{"status": "failed", "claim": "", "claimed_until": nil, "last_error": "update processing failed"}).Error; err != nil {
-			return err
+		// As with deliveries, only lock by primary key: the status index is shared.
+		var candidate d.Inbox
+		err := tx.Select("id").Where("bot_id = ? AND status IN ?", bot, []string{"pending", "retry", "processing"}).Order("update_id ASC").Order("id ASC").First(&candidate).Error
+		if err == nil {
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status IN ?", candidate.ID, []string{"pending", "retry", "processing"}).First(&row).Error
 		}
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("bot_id = ? AND status IN ?", bot, []string{"pending", "retry", "processing"}).Order("update_id ASC").Order("id ASC").First(&row).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
@@ -485,11 +509,56 @@ func (s *Store) ClaimDeliveryExcluding(ctx context.Context, botID uint, generati
 	return s.claimDelivery(ctx, botID, &generation, uuid.NewString(), now, now.Add(time.Minute), excludedChatIDs)
 }
 
+// expireDeliveryClaims settles this bot's lapsed claims; the caller holds the bot lock.
+// Rows are located without locks and written by primary key, re-checking every
+// condition, so no lock reaches another bot through the shared status index.
+func expireDeliveryClaims(tx *gorm.DB, bot uint, now time.Time) error {
+	var ids []uint
+	if err := tx.Model(&d.Delivery{}).Where("bot_id = ? AND status = ? AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", now).Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := expireDeliveryClaim(tx, bot, id, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func expireDeliveryClaim(tx *gorm.DB, bot, id uint, now time.Time) error {
+	// An explicitly started transport is never replayed without a receipt,
+	// including mutable operations whose implementation may have panicked.
+	if err := tx.Model(&d.Delivery{}).Where("id = ? AND bot_id = ? AND status = ? AND last_error = ? AND operation IN ? AND (claimed_until IS NULL OR claimed_until <= ?)", id, bot, "processing", "delivery execution started", []string{"edit", "delete", "clear_buttons", "markup"}, now).Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "delivery outcome unknown"}).Error; err != nil {
+		return err
+	}
+	// Editing/deleting the same target is idempotent; recover it only within
+	// the bounded attempt budget. A send remains unknown after a crash.
+	if err := tx.Model(&d.Delivery{}).Where("id = ? AND bot_id = ? AND status = ? AND operation IN ? AND attempts < ? AND target_message_id > 0 AND (claimed_until IS NULL OR claimed_until <= ?)", id, bot, "processing", []string{"edit", "delete", "clear_buttons", "markup"}, 3, now).Not(clause.Like{Column: clause.Column{Name: "key"}, Value: "membership-invite:%"}).Where("purpose <> ? OR attempts < ?", "cleanup", 2).Updates(map[string]interface{}{"status": "retry", "claim": "", "claimed_until": nil, "available_at": now}).Error; err != nil {
+		return err
+	}
+	// Preserve the original support claim with an internal marker so a late
+	// real receipt can resolve lease expiry, never a client-supplied outcome.
+	late := tx.Model(&d.Delivery{}).Where("id = ? AND bot_id = ? AND status = ? AND operation = ? AND purpose IN ? AND claim <> '' AND (claimed_until IS NULL OR claimed_until <= ?)", id, bot, "processing", "send", []string{"support_ready", "support_reply"}, now)
+	// Separate statements avoid MySQL's left-to-right assignment semantics.
+	if err := late.Session(&gorm.Session{}).UpdateColumn("receipt_claim", gorm.Expr("claim")).Error; err != nil {
+		return err
+	}
+	if err := late.Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "support receipt pending"}).Error; err != nil {
+		return err
+	}
+	// A crash after send has an unknown outcome. Never automatically resend it.
+	if err := tx.Model(&d.Delivery{}).Where("id = ? AND bot_id = ? AND status = ? AND (claimed_until IS NULL OR claimed_until <= ?)", id, bot, "processing", now).Updates(map[string]interface{}{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "delivery outcome unknown"}).Error; err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) claimDelivery(ctx context.Context, bot uint, generation *uint64, claim string, now, until time.Time, excludedChatIDs []int64) (*d.Delivery, error) {
 	until = until.UTC()
 	var row d.Delivery
 	found := false
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
+		row, found = d.Delivery{}, false
 		if generation != nil {
 			if err := fenceGeneration(tx, bot, *generation); err != nil {
 				return err
@@ -500,35 +569,22 @@ func (s *Store) claimDelivery(ctx context.Context, bot uint, generation *uint64,
 		if err := guardRecoveryLocked(tx, bot); err != nil {
 			return err
 		}
-		// An explicitly started transport is never replayed without a receipt,
-		// including mutable operations whose implementation may have panicked.
-		if err := tx.Model(&d.Delivery{}).Where("bot_id = ? AND status = ? AND last_error = ? AND operation IN ? AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", "delivery execution started", []string{"edit", "delete", "clear_buttons", "markup"}, now).Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "delivery outcome unknown"}).Error; err != nil {
+		if err := expireDeliveryClaims(tx, bot, now); err != nil {
 			return err
 		}
-		// Editing/deleting the same target is idempotent; recover it only within
-		// the bounded attempt budget. A send remains unknown after a crash.
-		if err := tx.Model(&d.Delivery{}).Where("bot_id = ? AND status = ? AND operation IN ? AND attempts < ? AND target_message_id > 0 AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", []string{"edit", "delete", "clear_buttons", "markup"}, 3, now).Not(clause.Like{Column: clause.Column{Name: "key"}, Value: "membership-invite:%"}).Where("purpose <> ? OR attempts < ?", "cleanup", 2).Updates(map[string]interface{}{"status": "retry", "claim": "", "claimed_until": nil, "available_at": now}).Error; err != nil {
-			return err
-		}
-		// Preserve the original support claim with an internal marker so a late
-		// real receipt can resolve lease expiry, never a client-supplied outcome.
-		late := tx.Model(&d.Delivery{}).Where("bot_id = ? AND status = ? AND operation = ? AND purpose IN ? AND claim <> '' AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", "send", []string{"support_ready", "support_reply"}, now)
-		// Separate statements avoid MySQL's left-to-right assignment semantics.
-		if err := late.Session(&gorm.Session{}).UpdateColumn("receipt_claim", gorm.Expr("claim")).Error; err != nil {
-			return err
-		}
-		if err := late.Updates(map[string]any{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "support receipt pending"}).Error; err != nil {
-			return err
-		}
-		// A crash after send has an unknown outcome. Never automatically resend it.
-		if err := tx.Model(&d.Delivery{}).Where("bot_id = ? AND status = ? AND (claimed_until IS NULL OR claimed_until <= ?)", bot, "processing", now).Updates(map[string]interface{}{"status": "unknown", "claim": "", "claimed_until": nil, "last_error": "delivery outcome unknown"}).Error; err != nil {
-			return err
-		}
-		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("bot_id = ? AND status IN ? AND available_at <= ?", bot, []string{"pending", "retry"}, now)
+		// The bot lock serializes claims. Pick the candidate without locking: a
+		// locking scan over the shared status index also locks other bots' rows
+		// and gaps, which deadlocks concurrent claims on MySQL.
+		q := tx.Select("id").Where("bot_id = ? AND status IN ? AND available_at <= ?", bot, []string{"pending", "retry"}, now)
 		if len(excludedChatIDs) > 0 {
 			q = q.Where("chat_id NOT IN ?", excludedChatIDs)
 		}
-		err := q.Order("priority DESC").Order("id ASC").First(&row).Error
+		var candidate d.Delivery
+		err := q.Order("priority DESC").Order("id ASC").First(&candidate).Error
+		if err == nil {
+			// Lock by primary key and re-check, so the claimed row is current.
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND status IN ? AND available_at <= ?", candidate.ID, []string{"pending", "retry"}, now).First(&row).Error
+		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}

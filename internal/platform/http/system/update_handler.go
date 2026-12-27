@@ -1,7 +1,10 @@
 package systemhttp
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 
 	ginutil "github.com/XManCodeing/XMall/internal/platform/http/ginutil"
 	"github.com/XManCodeing/XMall/internal/platform/http/response"
@@ -29,6 +32,12 @@ func (h *AdminHandler) GetUpdateCapability(c *gin.Context) {
 // StartUpdate 启动一键升级任务。任务在后台执行，进度由 GetUpdateStatus 轮询。
 // POST /api/v1/admin/system/update/start
 func (h *AdminHandler) StartUpdate(c *gin.Context) {
+	// 仅支持原有空请求或 {}。候选发布、协议、校验清单来自受信通道；不能
+	// 接受用户路径、凭证或标签，也不能悄悄忽略用户以为已指定的确认清单。
+	if c.Request.URL.RawQuery != "" || !emptyUpdateRequest(c.Request.Body) {
+		ginutil.RespondError(c, response.CodeBadRequest, "error.bad_request", nil)
+		return
+	}
 	err := h.updates.Start(c.Request.Context())
 	switch {
 	case err == nil:
@@ -47,6 +56,21 @@ func (h *AdminHandler) StartUpdate(c *gin.Context) {
 	default:
 		ginutil.RespondError(c, response.CodeInternal, "error.update_failed", err)
 	}
+}
+
+func emptyUpdateRequest(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
+	data, err := io.ReadAll(io.LimitReader(body, 1025))
+	if err != nil || len(data) > 1024 {
+		return false
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return true
+	}
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(data, &fields) == nil && fields != nil && len(fields) == 0
 }
 
 // GetUpdateStatus 轮询升级任务进度

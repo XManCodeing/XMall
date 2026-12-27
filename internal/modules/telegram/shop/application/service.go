@@ -329,7 +329,11 @@ func (v *view) executeUpdate(ctx context.Context, act action, stale, isolatedLeg
 	}
 	st.Actions = map[string]action{}
 	st.ReplyOwner = 0
-	if st.IdentityFailure != "" {
+	if key, _ := ctx.Value(supportOnlyKey{}).(string); key != "" {
+		// Consultation needs no shop account, so identity failures are irrelevant here.
+		st.Step = ""
+		v.messages = append(v.messages, rt.Message{ChatID: u.ChatID, Purpose: "public_notice", Operation: "send", Text: text(a.Locale, key)})
+	} else if st.IdentityFailure != "" {
 		v.say(text(a.Locale, st.IdentityFailure))
 	} else if retiredLegacy {
 		err = v.perform(ctx, action{Kind: "bind"})

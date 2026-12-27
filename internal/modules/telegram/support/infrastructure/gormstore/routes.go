@@ -13,6 +13,7 @@ import (
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/support/domain"
 	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"reflect"
 	"strings"
 	"time"
@@ -495,7 +496,7 @@ func (s *Store) ApplyVerificationOperation(ctx context.Context, bot uint, update
 // verificationReceipt rejects copied/forwarded cards even inside the original topic.
 func (s *Store) verificationReceipt(tx *gorm.DB, row d.OperationControl, message int64) error {
 	var proof deliveryProof
-	if err := tx.Table("telegram_bot_deliveries").Where("bot_id = ? AND status = ?", row.BotID, "sent").Where("\"key\" = ?", "support:control:"+row.Ref).First(&proof).Error; err != nil {
+	if err := tx.Table("telegram_bot_deliveries").Where("bot_id = ? AND status = ?", row.BotID, "sent").Where(clause.Eq{Column: clause.Column{Name: "key"}, Value: "support:control:" + row.Ref}).First(&proof).Error; err != nil {
 		return c.ErrDenied
 	}
 	if proof.MessageID != message || len(proof.MessageIDs) != 1 || proof.MessageIDs[0] != message || proof.ChatID != row.ChatID || proof.TargetType != string(r.TargetSupportGroup) || proof.Purpose != c.OperationControlPurpose || proof.Operation != "send" || proof.TelegramUserID != 0 || (proof.PayloadCipher != "" && proof.PayloadCipher != row.PayloadCipher) {

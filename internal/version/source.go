@@ -29,6 +29,19 @@ func ValidateRepository(repository string) error {
 	return nil
 }
 
+// ValidateDownloadURL 只用于受信发行附件的后续跳转。初始 URL 必须先过 ValidateReleaseAssetURL。
+func ValidateDownloadURL(u *url.URL) error {
+	if u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() || u.Fragment != "" {
+		return errors.New("invalid release download URL")
+	}
+	switch u.Host {
+	case "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return nil
+	default:
+		return errors.New("untrusted release download host")
+	}
+}
+
 // ValidateReleaseAssetURL binds initial downloads to the configured repository,
 // release tag and asset name. Only subsequent redirects may use GitHub's CDN.
 func ValidateReleaseAssetURL(rawURL, repository, tag, name string) error {

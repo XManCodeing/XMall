@@ -55,7 +55,8 @@ func (h *AdminHandler) CheckSystemUpdate(c *gin.Context) {
 		ginutil.RespondError(c, response.CodeBadRequest, "error.update_source_unavailable", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	// 整个请求共用一个超时预算，包含 latest、受信指针与指定标签。
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
 
 	result, err := h.releases.CheckLatestRelease(ctx)

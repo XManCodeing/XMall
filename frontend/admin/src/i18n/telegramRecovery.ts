@@ -1,8 +1,10 @@
 import { telegramIdentityMessages } from './telegramIdentity'
+import { recoveryRepairMessages } from './recoveryRepairs'
 
 export const telegramRecoveryMessages = {
   'zh-CN': {
     identity: telegramIdentityMessages['zh-CN'],
+    repair: recoveryRepairMessages['zh-CN'],
     title: '会员群_数据迁移', phase: '换群与更换 Bot · 预检与恢复',
     hint: '先保存换群或更换 Bot 预检，再核对任务快照。仅在服务端开放执行能力且具备权限时，才能二次确认执行或恢复；人工身份迁移使用独立预检与二次确认。',
     createBot: '更换机器人', sourceBot: '旧 Bot 实例', destinationBot: '新 Bot 实例',
@@ -41,6 +43,7 @@ export const telegramRecoveryMessages = {
   },
   'zh-TW': {
     identity: telegramIdentityMessages['zh-TW'],
+    repair: recoveryRepairMessages['zh-TW'],
     title: '會員群_資料遷移', phase: '換群與更換 Bot · 預檢與恢復',
     hint: '先儲存換群或更換 Bot 預檢，再核對任務快照。僅在服務端開放執行能力且具備權限時，才能二次確認執行或恢復；人工身分遷移使用獨立預檢與二次確認。',
     createBot: '更換機器人', sourceBot: '舊 Bot 實例', destinationBot: '新 Bot 實例',
@@ -79,6 +82,7 @@ export const telegramRecoveryMessages = {
   },
   'en-US': {
     identity: telegramIdentityMessages['en-US'],
+    repair: recoveryRepairMessages['en-US'],
     title: 'Membership groups · Data migration', phase: 'Group and Bot replacement · Preflight and recovery',
     hint: 'Save a group or Bot replacement preflight and review the task snapshot first. Execution and recovery require server capability, permission and a second confirmation. Manual identity migration has a separate preflight and second confirmation.',
     createBot: 'Change bot', sourceBot: 'Old Bot instance', destinationBot: 'New Bot instance',

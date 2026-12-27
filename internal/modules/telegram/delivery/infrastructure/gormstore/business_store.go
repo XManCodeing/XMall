@@ -2,6 +2,7 @@ package gormstore
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,8 +61,17 @@ func (s *BusinessStore) ResolveCurrentSource(userID, botID uint) (*delivery.Sour
 	if botID != 0 {
 		query = query.Where("bot.id = ?", botID)
 	}
-	if err := query.Clauses(clause.Locking{Strength: "UPDATE"}).Limit(2).Find(&contacts).Error; err != nil {
+	if err := query.Clauses(clause.Locking{Strength: "UPDATE"}).Find(&contacts).Error; err != nil {
 		return nil, err
+	}
+	if len(contacts) > 1 {
+		// Support-only bots yield to the selling bot; remaining ties stay unresolved.
+		var supportOnly []uint
+		if err := s.db.Table("telegram_bot_module_configs").Where("enabled = ?", false).
+			Where(clause.Eq{Column: clause.Column{Name: "partition"}, Value: "shop"}).Pluck("bot_instance_id", &supportOnly).Error; err != nil {
+			return nil, err
+		}
+		contacts = slices.DeleteFunc(contacts, func(row runtimedomain.Contact) bool { return slices.Contains(supportOnly, row.BotID) })
 	}
 	if len(contacts) != 1 {
 		return nil, nil

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"sync"
 	"time"
 
@@ -137,7 +136,7 @@ func (r *Runtime) runBot(parent context.Context, initial d.Instance) {
 	if r.leases == nil || r.handler == nil {
 		return
 	}
-	lease, err := r.leases.Acquire(parent, "xmall:telegram:bot:"+strconv.FormatInt(initial.TelegramID, 10))
+	lease, err := r.leases.Acquire(parent, c.BotLeaseKey(initial.TelegramID))
 	if err != nil {
 		return
 	}

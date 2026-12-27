@@ -59,6 +59,8 @@ def check(skip_git=False):
         raise ValueError("Release must verify dependency consistency without rewriting files")
     if release["release"].get("draft") is not True:
         raise ValueError("Release must be created as a draft for inspection")
+    if release["release"].get("make_latest") is not False:
+        raise ValueError("Release must explicitly disable automatic latest promotion")
     dockerfile = (ROOT / "Dockerfile").read_text()
     if "COPY LICENSE /app/LICENSE" not in dockerfile:
         raise ValueError("Final Docker image must include LICENSE")

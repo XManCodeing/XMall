@@ -4,12 +4,12 @@ package telegrambotrecovery
 import (
 	"cmp"
 	"context"
+	repair "github.com/XManCodeing/XMall/internal/bootstrap/telegramrepair"
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	app "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/application/botreplacement"
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/domain"
 	tasks "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/infrastructure/gormstore"
-	runtime "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 	rd "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
 	bots "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/infrastructure/gormstore"
 	"gorm.io/gorm"
@@ -25,6 +25,44 @@ type Backend struct{ db *gorm.DB }
 
 // New returns a local adapter without migrating, issuing HTTP, or enabling business modules.
 func New(db *gorm.DB) *Backend { return &Backend{db: db} }
+
+// destinationEmpty rejects historical as well as active target business data.
+// Missing tables are errors, never interpreted as an empty production database.
+func destinationEmpty(tx *gorm.DB, bot uint) error {
+	for _, table := range []string{
+		"telegram_bot_contacts", "telegram_bot_sessions", "telegram_bot_inbox", "telegram_bot_deliveries",
+		"telegram_support_bot_policies", "telegram_broadcasts",
+		"telegram_support_sessions", "telegram_support_topic_operations", "telegram_support_topic_mappings",
+		"telegram_support_ready_dispatches", "telegram_support_reply_mappings", "telegram_support_resolution_audits",
+		"telegram_membership_access_invites", "telegram_membership_access_joins", "telegram_membership_access_operations",
+		"telegram_membership_access_members", "telegram_membership_reminders", "telegram_membership_identity_migrations",
+	} {
+		var count int64
+		if err := tx.Table(table).Where("bot_id = ?", bot).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return c.ErrConflict
+		}
+	}
+	for _, table := range []string{"telegram_group_targets", "telegram_group_routes", "telegram_bot_module_configs"} {
+		var count int64
+		if err := tx.Table(table).Where("bot_instance_id = ?", bot).Count(&count).Error; err != nil {
+			return err
+		}
+		if count != 0 {
+			return c.ErrConflict
+		}
+	}
+	var countDisasters int64
+	if err := tx.Table("telegram_support_disaster_checkpoints").Where("source_bot_id = ? OR destination_bot_id = ?", bot, bot).Count(&countDisasters).Error; err != nil {
+		return err
+	}
+	if countDisasters != 0 {
+		return c.ErrConflict
+	}
+	return nil
+}
 
 // Snapshot reads both identities and every source route/module in one consistent transaction.
 // A previously active destination is deliberately unsupported in this safety stage.
@@ -168,10 +206,10 @@ func readSnapshot(tx *gorm.DB, source, destination, owner uint) (d.Snapshot, err
 // inventory includes disabled targets and all source modules; too-large scopes fail, never truncate.
 func inventory(tx *gorm.DB, snapshot *d.Snapshot) error {
 	var targets []groups.Target
-	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).Order("id ASC").Find(&targets).Error; err != nil {
+	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).Order("id ASC").Limit(101).Find(&targets).Error; err != nil {
 		return err
 	}
-	if len(targets) == 0 || len(targets) > 100 {
+	if len(targets) > 100 {
 		return c.ErrInvalid
 	}
 	for _, target := range targets {
@@ -187,23 +225,40 @@ func inventory(tx *gorm.DB, snapshot *d.Snapshot) error {
 		snapshot.Scope.ChatIDs = append(snapshot.Scope.ChatIDs, strconv.FormatInt(target.TelegramChatID, 10))
 	}
 	var history []groups.Route
-	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).Order("target_id ASC, route_version ASC").Find(&history).Error; err != nil {
+	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).Order("target_id ASC, route_version ASC").Limit(101).Find(&history).Error; err != nil {
 		return err
 	}
 	if len(history) > 100 {
 		return c.ErrInvalid
 	}
+	// An orphaned physical route cannot be resolved after the two Bots are
+	// fenced. In particular, an empty current inventory must not conceal it.
+	if len(history) != 0 {
+		var orphaned int64
+		if err := tx.Model(&groups.Route{}).Where("bot_instance_id = ?", snapshot.Old.BotID).
+			Where("NOT EXISTS (SELECT 1 FROM telegram_group_targets t WHERE t.id = telegram_group_routes.target_id AND t.purpose IN ?)", []string{"membership", "support"}).Count(&orphaned).Error; err != nil {
+			return err
+		}
+		if orphaned != 0 {
+			return c.ErrConflict
+		}
+	}
 	for _, route := range history {
+		if route.TargetID == 0 || route.TelegramChatID >= 0 || route.RouteVersion == 0 {
+			return c.ErrConflict
+		}
 		snapshot.BotHistory = append(snapshot.BotHistory, d.BotRoute{TargetID: route.TargetID, ChatID: route.TelegramChatID, RouteVersion: route.RouteVersion})
 		snapshot.Scope.TargetIDs = append(snapshot.Scope.TargetIDs, strconv.FormatUint(uint64(route.TargetID), 10))
 		snapshot.Scope.ChatIDs = append(snapshot.Scope.ChatIDs, strconv.FormatInt(route.TelegramChatID, 10))
 	}
 	var modules []groups.ModuleConfig
-	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).Order("partition ASC").Find(&modules).Error; err != nil {
+	if err := tx.Where("bot_instance_id = ?", snapshot.Old.BotID).
+		Order(clause.OrderByColumn{Column: clause.Column{Name: "partition"}}).
+		Find(&modules).Error; err != nil {
 		return err
 	}
 	for _, module := range modules {
-		if module.Partition != "membership" && module.Partition != "support" {
+		if module.Version == 0 || (module.Partition != "membership" && module.Partition != "support" && (module.Partition != "shop" || module.TargetID != 0)) {
 			return c.ErrInvalid
 		}
 		if module.TargetID != 0 {
@@ -243,7 +298,7 @@ func (backend *Backend) Confirm(ctx context.Context, id uint, input c.Confirmati
 			if result.State == d.Completed {
 				return nil
 			}
-			for _, fence := range fences(id, detail.Snapshot) {
+			for _, fence := range repair.Fences(id, detail.Snapshot) {
 				if err := bots.New(tx).BlockRecovery(ctx, fence); err != nil {
 					return err
 				}
@@ -264,7 +319,7 @@ func (backend *Backend) Confirm(ctx context.Context, id uint, input c.Confirmati
 		if err != nil {
 			return err
 		}
-		for _, fence := range fences(id, current) {
+		for _, fence := range repair.Fences(id, current) {
 			if err := bots.New(tx).BlockRecovery(ctx, fence); err != nil {
 				return err
 			}
@@ -283,11 +338,6 @@ func sameSnapshot(current, saved d.Snapshot) bool {
 		saved.BotRoutes[i].TargetKind = cmp.Or(saved.BotRoutes[i].TargetKind, "group")
 	}
 	return reflect.DeepEqual(current, saved)
-}
-
-// fences returns both exact immutable runtime ownership tuples; neither is ever released here.
-func fences(id uint, snapshot d.Snapshot) []runtime.RecoveryFence {
-	return []runtime.RecoveryFence{{BotID: snapshot.Old.BotID, TaskID: id, Version: snapshot.ExpectedOld.Config, Generation: snapshot.ExpectedOld.Generation}, {BotID: snapshot.New.BotID, TaskID: id, Version: snapshot.ExpectedNew.Config, Generation: snapshot.ExpectedNew.Generation}}
 }
 
 // Checkpoint verifies actual durable exit proofs again using tx, then writes an atomic receipt.
@@ -313,7 +363,7 @@ func (backend *Backend) Checkpoint(ctx context.Context, id uint, version uint64)
 		if !sameSnapshot(current, detail.Snapshot) {
 			return c.ErrStale
 		}
-		for _, fence := range fences(id, detail.Snapshot) {
+		for _, fence := range repair.Fences(id, detail.Snapshot) {
 			if err := bots.New(tx).RecoveryDrained(ctx, fence); err != nil {
 				return err
 			}

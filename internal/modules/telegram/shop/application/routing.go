@@ -21,6 +21,22 @@ func (s *Service) HandleSupportUnavailable(ctx context.Context, bot uint, update
 	return s.handle(context.WithValue(ctx, supportUnavailableKey{}, true), bot, update, false)
 }
 
+type supportOnlyKey struct{}
+
+// HandleSupportOnly answers storefront input on a bot that does not sell. ready
+// selects the greeting or the outage notice; no menu or order action ever runs.
+func (s *Service) HandleSupportOnly(ctx context.Context, bot uint, update rt.Update, ready bool) ([]rt.Message, error) {
+	if update.CallbackData != "" {
+		rt.AnswerCallback(ctx, text(locale(update.Locale), "support_only_button"))
+		return nil, nil
+	}
+	key := "support_only_unavailable"
+	if ready {
+		key = "support_only_welcome"
+	}
+	return s.handle(context.WithValue(ctx, supportOnlyKey{}, key), bot, update, false)
+}
+
 func legacyStep(step string) bool { return step == "email" || step == "code" || step == "quantity" }
 
 // ConsumeLegacyInput inspects persisted sessions without creating an identity or
@@ -48,9 +64,9 @@ func (s *Service) ConsumeLegacyInput(ctx context.Context, bot uint, u rt.Update)
 		if e == nil {
 			corrupt = json.Unmarshal([]byte(plain), st) != nil
 		}
-	} else {
-		corrupt = true
 	}
+	// An empty payload is a session blanked by cleanup after it expired and all its
+	// updates finished. row.State survives and still quarantines binding input.
 	// A damaged payload cannot prove this was ordinary input. Quarantine it too.
 	sensitive := corrupt || legacyStep(row.State) || legacyStep(st.Step)
 	if !corrupt && u.ID > 0 && st.LegacyInputThrough >= u.ID {

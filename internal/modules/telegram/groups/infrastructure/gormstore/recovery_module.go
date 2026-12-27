@@ -14,7 +14,9 @@ import (
 // all reads use tx, including SQLite's single-connection configuration.
 func guardRecoveryModule(tx *gorm.DB, config *d.ModuleConfig) error {
 	var previous d.ModuleConfig
-	err := tx.Where("bot_instance_id = ? AND partition = ?", config.BotInstanceID, config.Partition).First(&previous).Error
+	err := tx.Where("bot_instance_id = ?", config.BotInstanceID).
+		Where(clause.Eq{Column: clause.Column{Name: "partition"}, Value: config.Partition}).
+		First(&previous).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}

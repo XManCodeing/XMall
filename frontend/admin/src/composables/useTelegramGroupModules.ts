@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAdminAuthStore } from '@/stores/auth'
-import { telegramGroupsAPI, type GroupModule, type GroupPurpose } from '@/api/telegramGroups'
+import { telegramGroupsAPI, type GroupModule, type ModulePartition } from '@/api/telegramGroups'
 import { groupErrorKey } from './useTelegramGroups'
 import { notifySuccess } from '@/utils/notify'
 
@@ -13,9 +13,9 @@ export function useTelegramGroupModules() {
   const loading = ref(false)
   const error = ref('')
   const rows = ref<GroupModule[]>([])
-  const busy = ref<GroupPurpose | null>(null)
-  const conflicts = ref<Partial<Record<GroupPurpose, boolean>>>({})
-  const errors = ref<Partial<Record<GroupPurpose, string>>>({})
+  const busy = ref<ModulePartition | null>(null)
+  const conflicts = ref<Partial<Record<ModulePartition, boolean>>>({})
+  const errors = ref<Partial<Record<ModulePartition, string>>>({})
   const canRead = computed(() => !!botID.value && auth.hasPermission(`GET:/admin/telegram-bot/instances/${botID.value}/modules`))
   const canWrite = computed(() => !!botID.value && auth.hasPermission(`PATCH:/admin/telegram-bot/instances/${botID.value}/modules`))
   let request = 0

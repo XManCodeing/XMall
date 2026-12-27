@@ -50,6 +50,9 @@ type Release struct {
 	Body        string
 	PublishedAt time.Time
 	Assets      []Asset
+	// Preview 只来自 v51 兼容通道；非 latest 目标还须绑定整份校验清单。
+	Preview         PreviewContract
+	ChecksumsSHA256 string
 }
 
 // CheckResult 检测结果，已包含当前与最新版本以及是否需要更新
@@ -98,12 +101,21 @@ func CheckLatestRelease(ctx context.Context, repository string) (*CheckResult, e
 	return result, nil
 }
 
-// FetchLatestRelease 拉取最新发行版原始信息（含附件列表），供一键升级下载对应平台归档。
+// FetchLatestRelease 选择与本版兼容的更新。只有显式配置的仓库、经校验的
+// latest 发行附件才能指定另一个标签；不扫描所有发行版、不接受 HTTP 入参覆盖。
 func FetchLatestRelease(ctx context.Context, repository string) (*Release, error) {
+	latest, err := fetchRelease(ctx, repository, "latest")
+	if err != nil {
+		return nil, err
+	}
+	return selectCompatibleRelease(ctx, repository, latest)
+}
+
+func fetchRelease(ctx context.Context, repository, selector string) (*Release, error) {
 	if err := ValidateRepository(repository); err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s/repos/%s/releases/latest", githubAPIBaseURL, repository)
+	url := fmt.Sprintf("%s/repos/%s/releases/%s", githubAPIBaseURL, repository, selector)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -125,9 +137,13 @@ func FetchLatestRelease(ctx context.Context, repository string) (*Release, error
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxReleaseSize = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if len(body) > maxReleaseSize {
+		return nil, errors.New("release metadata too large")
 	}
 
 	if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
@@ -137,7 +153,7 @@ func FetchLatestRelease(ctx context.Context, repository string) (*Release, error
 		return nil, fmt.Errorf("github release not found for %s", repository)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("github api returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("github api returned %d", resp.StatusCode)
 	}
 
 	var payload releasePayload
@@ -145,11 +161,8 @@ func FetchLatestRelease(ctx context.Context, repository string) (*Release, error
 		return nil, fmt.Errorf("decode release: %w", err)
 	}
 
-	if payload.Draft || payload.Prerelease {
-		return nil, errors.New("latest release must be a published stable release")
-	}
-	if _, err := parseSemver(payload.TagName); err != nil {
-		return nil, fmt.Errorf("invalid release tag: %w", err)
+	if payload.Draft || payload.Prerelease || !stableTransitionTag(payload.TagName) {
+		return nil, errors.New("expected a published stable release v1.6.0 or newer")
 	}
 	release := &Release{
 		TagName:     strings.TrimSpace(payload.TagName),

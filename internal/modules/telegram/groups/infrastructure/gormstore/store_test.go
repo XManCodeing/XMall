@@ -167,6 +167,55 @@ func TestAnonymousAdminObservationAndRecovery(t *testing.T) {
 	}
 }
 
+func TestSupportOnlyDuty(t *testing.T) {
+	svc, _, db, _ := setup(t)
+	ctx := context.Background()
+	duty := func(want bool) {
+		t.Helper()
+		if only, err := svc.SupportOnly(ctx, 1); err != nil || only != want {
+			t.Fatalf("support only=%v %v", only, err)
+		}
+	}
+	duty(false)
+	off := c.ModuleInput{Partition: c.ModuleShop}
+	if _, err := svc.SaveModule(ctx, 1, 7, off); !errors.Is(err, c.ErrCapability) {
+		t.Fatal("stopped selling without support", err)
+	}
+	if _, err := svc.SaveModule(ctx, 1, 7, c.ModuleInput{Partition: c.ModuleShop, TargetID: 1}); !errors.Is(err, c.ErrInvalid) {
+		t.Fatal("shop accepted a group", err)
+	}
+	if err := db.Create(&d.ModuleConfig{BotInstanceID: 1, Partition: "support", Version: 1, Enabled: true, TargetID: 5}).Error; err != nil {
+		t.Fatal(err)
+	}
+	member := d.Target{BotInstanceID: 1, Purpose: "membership", Enabled: true, TelegramChatID: -9, OccupancySlot: "chat:-9", Version: 1, RouteVersion: 1}
+	if err := db.Create(&member).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveModule(ctx, 1, 7, off); !errors.Is(err, c.ErrCapability) {
+		t.Fatal("membership bot stopped selling", err)
+	}
+	if err := db.Model(&member).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := svc.SaveModule(ctx, 1, 7, off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Partition == c.ModuleShop && (row.ConfiguredEnabled || row.EffectiveEnabled || row.Version != 1) {
+			t.Fatalf("%+v", row)
+		}
+	}
+	duty(true)
+	if only, err := svc.SupportOnly(ctx, 2); err != nil || only {
+		t.Fatal("duty leaked to another bot", err)
+	}
+	if _, err := svc.SaveModule(ctx, 1, 7, c.ModuleInput{Partition: c.ModuleShop, Enabled: true, ExpectedVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	duty(false)
+}
+
 func TestOccupancyCASAndModulePartitions(t *testing.T) {
 	svc, _, _, _ := setup(t)
 	v := create(t, svc)

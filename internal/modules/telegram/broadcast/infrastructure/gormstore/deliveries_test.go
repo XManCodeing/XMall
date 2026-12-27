@@ -121,7 +121,7 @@ func TestRetryDeliveryAllowlistAndScope(t *testing.T) {
 
 func TestRetryAfterPayloadCleanupDenied(t *testing.T) {
 	s := setupStoreTest(t)
-	if err := s.db.AutoMigrate(&d.Delivery{}, &d.Inbox{}, &d.Session{}); err != nil {
+	if err := s.db.AutoMigrate(&d.Instance{}, &d.Delivery{}, &d.Inbox{}, &d.Session{}); err != nil {
 		t.Fatal(err)
 	}
 	job := &b.Broadcast{BotID: 7, DeliveryVersion: 1, Status: "failed", FailedCount: 1}

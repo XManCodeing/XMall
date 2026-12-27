@@ -26,6 +26,90 @@ func TestHTMLVisibleUTF16Budget(t *testing.T) {
 		}
 	}
 }
+func TestDisplayPanelChecksCallbackActions(t *testing.T) {
+	for _, lang := range []string{"zh-CN", "zh-TW", "en-US"} {
+		t.Run(lang, func(t *testing.T) {
+			service, store, _ := setup()
+			u := update(1, "/start")
+			u.Locale = lang
+			panel := run(t, service, u)[0]
+			saved := savedState(t, service, store)
+			matches := func() bool {
+				data, err := json.Marshal(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return IsDisplayPanel(panel, string(data))
+			}
+			if !matches() || !IsDisplayPanel(panel, "") {
+				t.Fatal("normal home panel blocked")
+			}
+			for _, unsafe := range []action{{Kind: "pay"}, {Kind: "confirm"}, {Kind: "catalog", ID: 1}, {Kind: "orders"}, {Kind: "help", Value: "custom"}} {
+				saved.Actions["0"] = unsafe
+				if matches() {
+					t.Fatalf("navigation label disguised action %q", unsafe.Kind)
+				}
+			}
+			delete(saved.Actions, "0")
+			if matches() {
+				t.Fatal("callback with no corresponding action passed")
+			}
+			saved.Actions["0"] = action{Kind: "catalog"}
+			button := &panel.Buttons[0][0]
+			original := *button
+			for _, alter := range []func(){
+				func() { button.URL = "unexpected" }, func() { button.Style = styleDanger },
+				func() { button.Data += "x" }, func() { button.Text = "custom" },
+				func() { panel.Text += " private" },
+			} {
+				*button = original
+				alter()
+				if matches() || IsDisplayPanel(panel, "") {
+					t.Fatal("noncanonical panel accepted")
+				}
+			}
+		})
+	}
+}
+
+func TestDisplayPanelAcceptsLiveBrowsingOnly(t *testing.T) {
+	service, store, _ := setup()
+	check := func(m rt.Message) bool {
+		t.Helper()
+		data, err := json.Marshal(savedState(t, service, store))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return IsDisplayPanel(m, string(data))
+	}
+	home := run(t, service, update(1, "/start"))
+	st := savedState(t, service, store)
+	custom := home[0]
+	custom.Text = "Custom store welcome"
+	if check(custom) {
+		t.Fatal("text differing from the stored reply accepted")
+	}
+	for i := range st.Reply {
+		st.Reply[i].Text = custom.Text
+	}
+	setSavedState(t, service, store, st)
+	if !check(custom) || IsDisplayPanel(custom, "") {
+		t.Fatal("custom welcome requires, and only requires, its live session")
+	}
+	for _, page := range []string{"purchase", "order", "channels", "pay", "membership", "account"} {
+		st.Current.Kind = page
+		setSavedState(t, service, store, st)
+		if check(custom) {
+			t.Fatal("business page accepted", page)
+		}
+	}
+	for _, unsafe := range []action{{Kind: "confirm"}, {Kind: "channels", ID: 1}, {Kind: "membership_request"}, {Kind: "orders", Page: 1, Value: "pending_payment"}, {Kind: "product", ID: 1}} {
+		if browseAction("home", unsafe, "") {
+			t.Fatal("business action accepted", unsafe)
+		}
+	}
+}
+
 func TestRuntimePanelVersionsMatchEncryptedState(t *testing.T) {
 	s, m, _ := setup()
 	out := quoteFlow(t, s)

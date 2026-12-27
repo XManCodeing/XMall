@@ -87,6 +87,51 @@ func TestSupportUnavailableSendsNotice(t *testing.T) {
 	}
 }
 
+// TestCleanedSessionReleasesConsultation covers the first message after an idle
+// session expired and cleanup blanked it: it is a consultation, not a secret.
+func TestCleanedSessionReleasesConsultation(t *testing.T) {
+	for step, quarantined := range map[string]bool{"": false, "email": true, "code": true, "quantity": true} {
+		t.Run("step_"+step, func(t *testing.T) {
+			service, store, _ := setup()
+			run(t, service, update(1, "/start"))
+			key := sessionKey(1, 11, 11)
+			row := store.sessions[key]
+			row.DataCipher, row.State, row.ExpiresAt = "", step, time.Now().Add(-time.Hour)
+			store.sessions[key] = row
+			out, handled, err := service.ConsumeLegacyInput(context.Background(), 1, update(2, "question"))
+			if err != nil || handled != quarantined || (len(out) != 0) != quarantined {
+				t.Fatalf("handled=%v messages=%+v err=%v", handled, out, err)
+			}
+		})
+	}
+}
+
+func TestSupportOnlyNeverShowsStorefront(t *testing.T) {
+	for _, user := range []uint{0, 7} {
+		for ready, want := range map[bool]string{true: "这里是客服", false: "客服暂不可用"} {
+			service, _, identity := setup()
+			identity.user = user
+			out, err := service.HandleSupportOnly(context.Background(), 1, update(1, "/start"), ready)
+			if err != nil || len(out) != 1 || len(out[0].Buttons) != 0 || out[0].Purpose != "public_notice" || !strings.Contains(out[0].Text, want) || strings.Contains(out[0].Text, "商品") {
+				t.Fatalf("user=%d ready=%v: %+v %v", user, ready, out, err)
+			}
+			if user == 0 {
+				if err := service.AuthorizePublicReply(context.Background(), 1, out[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			click := update(2, "")
+			click.CallbackData = "s:old:1:0"
+			if out, err := service.HandleSupportOnly(context.Background(), 1, click, ready); err != nil || len(out) != 0 {
+				t.Fatalf("old button ran: %+v %v", out, err)
+			}
+			if identity.creates != 0 || identity.payments != 0 {
+				t.Fatal("support-only bot touched the shop")
+			}
+		}
+	}
+}
+
 func TestLegacyRoutingQuarantineSurvivesRetryExpiryAndIdentityChange(t *testing.T) {
 	for _, kind := range []string{"email", "code", "quantity", "identity", "corrupt"} {
 		t.Run(kind, func(t *testing.T) {

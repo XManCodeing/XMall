@@ -166,7 +166,12 @@ func (s *Service) Modules(ctx context.Context, bot uint) ([]c.ModuleView, error)
 	if err != nil {
 		return nil, err
 	}
-	for _, partition := range []string{"support", "membership"} {
+	for i := range rows {
+		if rows[i].Partition == c.ModuleShop {
+			rows[i].Enabled, rows[i].EffectiveEnabled = rows[i].ConfiguredEnabled, rows[i].ConfiguredEnabled
+		}
+	}
+	for _, partition := range []string{"support", "membership", c.ModuleShop} {
 		found := false
 		for _, row := range rows {
 			if row.Partition == partition {
@@ -174,13 +179,29 @@ func (s *Service) Modules(ctx context.Context, bot uint) ([]c.ModuleView, error)
 			}
 		}
 		if !found {
-			rows = append(rows, c.ModuleView{ModuleConfig: d.ModuleConfig{BotInstanceID: bot, Partition: partition}})
+			on := partition == c.ModuleShop
+			rows = append(rows, c.ModuleView{ModuleConfig: d.ModuleConfig{BotInstanceID: bot, Partition: partition, Enabled: on}, ConfiguredEnabled: on, EffectiveEnabled: on})
 		}
 	}
 	return rows, nil
 }
+
+// SupportOnly reports whether the bot was configured to stop selling.
+func (s *Service) SupportOnly(ctx context.Context, bot uint) (bool, error) {
+	rows, err := s.Store.Modules(ctx, bot)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if row.Partition == c.ModuleShop {
+			return !row.ConfiguredEnabled, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) SaveModule(ctx context.Context, bot, actor uint, in c.ModuleInput) ([]c.ModuleView, error) {
-	if in.Partition != "support" && in.Partition != "membership" {
+	if in.Partition != "support" && in.Partition != "membership" && (in.Partition != c.ModuleShop || in.TargetID != 0) {
 		return nil, c.ErrInvalid
 	}
 	if _, err := s.Probe.Instance(ctx, bot); err != nil {

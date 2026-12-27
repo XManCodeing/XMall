@@ -6,6 +6,8 @@ import { useTelegramGroupModules } from '@/composables/useTelegramGroupModules'
 import { groupReady } from '@/composables/useTelegramGroups'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { CircleHelp } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 
 const props = defineProps<{ group: TelegramGroup; now: number; revision: number; disabled?: boolean }>()
@@ -13,6 +15,11 @@ const emit = defineEmits<{ busy: [value: boolean]; saved: [] }>()
 const { t } = useI18n()
 const { rows, loading, error, busy, errors, conflicts, canRead, canWrite, select, save } = useTelegramGroupModules()
 const binding = computed(() => rows.value.find(row => row.partition === 'support'))
+const shop = computed(() => rows.value.find(row => row.partition === 'shop'))
+const supportOnly = computed(() => !!shop.value && !shop.value.configured_enabled)
+const dutyHint = computed(() => t(`telegramSupportSettings.${supportOnly.value ? 'supportOnlyOnHint' : 'supportOnlyOffHint'}`))
+const dutyConfirmation = ref(false)
+const dutyBlocked = computed(() => props.disabled || !!busy.value || loading.value || !canWrite.value || !shop.value || !!conflicts.value.shop)
 const pendingActive = ref<boolean | null>(null)
 const active = computed(() => pendingActive.value ?? (binding.value?.target_id === props.group.id && binding.value.configured_enabled))
 const confirmation = ref(false)
@@ -37,6 +44,7 @@ watch(busy, value => emit('busy', !!value), { flush: 'sync' })
 /** Reload saved support intent for this row's Bot. @returns Completion promise. */
 async function reload() {
   confirmation.value = false
+  dutyConfirmation.value = false
   await select(String(props.group.bot_instance_id))
 }
 watch(() => [props.group, props.revision], () => { void reload() }, { immediate: true })
@@ -69,15 +77,66 @@ function toggle(enabled: boolean) {
   requestedEnabled.value = enabled
   confirmation.value = true
 }
+
+/** Flip whether this Bot sells, restoring the saved duty on failure. @returns Completion promise. */
+async function persistDuty() {
+  const row = shop.value
+  if (!dutyConfirmation.value || dutyBlocked.value || !row) return
+  const previous = { ...row }
+  row.configured_enabled = !row.configured_enabled
+  await save(row)
+  if (shop.value?.version !== previous.version) {
+    dutyConfirmation.value = false
+    emit('saved')
+  } else {
+    Object.assign(row, previous)
+  }
+}
 </script>
 
 <template>
-  <div class="min-w-28 max-w-56 space-y-1">
-    <Switch :model-value="!!active" :disabled="!!blocked" :aria-label="`${t('telegramSupportSettings.reception')} · ${group.name}`" :aria-busy="!!busy" @update:model-value="toggle" />
-    <p v-if="reason" :role="error || errors.support ? 'alert' : undefined" class="text-xs text-muted-foreground">{{ reason }}</p>
-    <p v-else-if="active && !binding?.effective_enabled" class="text-xs text-muted-foreground">{{ t('telegramSupportSettings.receptionUnavailable') }}</p>
-    <Button v-if="error || errors.support || (!loading && canRead && !binding)" size="sm" variant="ghost" :disabled="!!busy || disabled" @click="reload">{{ t('telegramBot.groups.reloadDraft') }}</Button>
-  </div>
+  <TooltipProvider>
+    <div class="min-w-32 max-w-56 space-y-1.5">
+      <div class="flex items-center gap-1.5 whitespace-nowrap text-xs">
+        <label class="flex items-center gap-1.5">
+          <Switch :model-value="!!active" :disabled="!!blocked" :aria-label="`${t('telegramSupportSettings.reception')} · ${group.name}`" :aria-busy="!!busy" @update:model-value="toggle" />
+          {{ t('telegramSupportSettings.reception') }}
+        </label>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <button type="button" class="text-muted-foreground hover:text-foreground" :aria-label="t('telegramSupportSettings.receptionHint')"><CircleHelp class="h-3.5 w-3.5" aria-hidden="true" /></button>
+          </TooltipTrigger>
+          <TooltipContent class="max-w-xs">{{ t('telegramSupportSettings.receptionHint') }}</TooltipContent>
+        </Tooltip>
+      </div>
+      <div v-if="shop && (active || supportOnly)" class="flex items-center gap-1.5 whitespace-nowrap text-xs">
+        <label class="flex items-center gap-1.5">
+          <Switch :model-value="supportOnly" :disabled="dutyBlocked" :aria-label="`${t('telegramSupportSettings.supportOnly')} · ${group.name}`" @update:model-value="dutyConfirmation = true" />
+          {{ t('telegramSupportSettings.supportOnly') }}
+        </label>
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <button type="button" class="text-muted-foreground hover:text-foreground" :aria-label="dutyHint"><CircleHelp class="h-3.5 w-3.5" aria-hidden="true" /></button>
+          </TooltipTrigger>
+          <TooltipContent class="max-w-xs">{{ dutyHint }}</TooltipContent>
+        </Tooltip>
+      </div>
+      <p v-if="reason" :role="error || errors.support ? 'alert' : undefined" class="text-xs text-muted-foreground">{{ reason }}</p>
+      <p v-else-if="active && !binding?.effective_enabled" class="text-xs text-muted-foreground">{{ t('telegramSupportSettings.receptionUnavailable') }}</p>
+      <Button v-if="error || errors.support || (!loading && canRead && !binding)" size="sm" variant="ghost" :disabled="!!busy || disabled" @click="reload">{{ t('telegramBot.groups.reloadDraft') }}</Button>
+    </div>
+  </TooltipProvider>
+  <Dialog :open="dutyConfirmation" @update:open="value => { if (!busy) dutyConfirmation = value }">
+    <DialogContent>
+      <DialogHeader><DialogTitle>{{ t(`telegramSupportSettings.${supportOnly ? 'supportOnlyStop' : 'supportOnlyStart'}`) }}</DialogTitle></DialogHeader>
+      <DialogDescription>{{ t(`telegramSupportSettings.${supportOnly ? 'supportOnlyStopConfirm' : 'supportOnlyStartConfirm'}`) }}</DialogDescription>
+      <p v-if="errors.shop" role="alert" class="text-sm text-destructive">{{ conflicts.shop ? errors.shop : t('telegramSupportSettings.supportOnlyFailed') }}</p>
+      <DialogFooter>
+        <Button variant="outline" :disabled="!!busy" @click="dutyConfirmation = false">{{ t('admin.common.cancel') }}</Button>
+        <Button :disabled="dutyBlocked" @click="persistDuty">{{ t(`telegramSupportSettings.${supportOnly ? 'supportOnlyStop' : 'supportOnlyStart'}`) }}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
   <Dialog :open="confirmation" @update:open="value => { if (!busy) confirmation = value }">
     <DialogContent>
       <DialogHeader><DialogTitle>{{ t(`telegramSupportSettings.${confirmationAction}`) }}</DialogTitle></DialogHeader>

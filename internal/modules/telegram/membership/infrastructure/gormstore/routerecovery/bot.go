@@ -77,6 +77,7 @@ func (worker *BotRecovery) completeBot(ctx context.Context, input c.BotRouteReco
 			return err
 		}
 		scope := botScope(input)
+		scope.panelDecision = worker.Store.panelDecision
 		at := time.Now().UTC()
 		if err := tx.Model(&Evidence{}).Where("task_id = ? AND target_id = ?", input.TaskID, input.TargetID).Update("state", "unknown").Error; err != nil {
 			return err
@@ -211,7 +212,7 @@ func botFence(tx *gorm.DB, input c.BotRouteRecoveryRequest) error {
 
 var _ c.BotRouteRecoverer = (*BotRecovery)(nil)
 
-// runtimeFences validates both exact owners and every joined generation using tx only.
+// runtimeFences validates both owners and exact generation coverage using tx only.
 func runtimeFences(tx *gorm.DB, input c.BotRouteRecoveryRequest) error {
 	if input.TaskID == 0 || input.OldBotID == 0 || input.NewBotID == 0 || input.OldBotID == input.NewBotID || input.OldVersion == 0 || input.NewVersion == 0 {
 		return c.ErrInvalid
@@ -228,11 +229,16 @@ func runtimeFences(tx *gorm.DB, input c.BotRouteRecoveryRequest) error {
 		if err := matchedLock(query, "generation"); err != nil {
 			return err
 		}
-		var count int64
-		if err := tx.Table("telegram_bot_generation_exits").Where("bot_id = ? AND generation > 0 AND generation <= ? AND joined_at IS NOT NULL", identity.bot, identity.generation).Count(&count).Error; err != nil {
+		var joined []uint64
+		if err := tx.Table("telegram_bot_generation_exits").Where("bot_id = ? AND generation > 0 AND generation <= ? AND joined_at IS NOT NULL", identity.bot, identity.generation).Order("generation").Pluck("generation", &joined).Error; err != nil {
 			return err
 		}
-		if uint64(count) != identity.generation {
+		fence := runtime.RecoveryFence{TaskID: input.TaskID, BotID: identity.bot, Version: identity.version, Generation: identity.generation}
+		missing, err := runtime.UncoveredDrain(fence, joined, func(row any) error { return tx.Find(row).Error })
+		if err != nil {
+			return err
+		}
+		if missing != "" {
 			return c.ErrConflict
 		}
 	}

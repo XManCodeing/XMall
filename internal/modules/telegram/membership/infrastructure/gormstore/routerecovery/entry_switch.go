@@ -23,6 +23,7 @@ type Result recovery.GroupRecoveryResult
 type scanRequest struct {
 	Request
 	OldBotID, NewBotID uint
+	panelDecision      PanelDecision
 }
 
 // Recoverer preserves the legacy admission/cleanup bridge for compatible callers.

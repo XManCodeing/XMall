@@ -47,9 +47,7 @@ func (s *Store) BlockRecovery(ctx context.Context, fence c.RecoveryFence) error 
 	})
 }
 
-// checkDrainLocked requires explicit joins for ALL generations, including workers
-// whose leases expired and were replaced. Missing legacy/crashed-worker evidence
-// stays blocked indefinitely, rather than guessing based on elapsed time.
+// checkDrainLocked accepts only real joins or a verified, task-local bot replacement proof.
 func checkDrainLocked(tx *gorm.DB, fence c.RecoveryFence) error {
 	var row d.Instance
 	if err := tx.First(&row, fence.BotID).Error; err != nil {
@@ -58,11 +56,15 @@ func checkDrainLocked(tx *gorm.DB, fence c.RecoveryFence) error {
 	if !recoveryOwner(row, fence) {
 		return c.ErrConflict
 	}
-	var joined int64
-	if err := tx.Model(&d.GenerationExit{}).Where("bot_id = ? AND generation > 0 AND generation <= ? AND joined_at IS NOT NULL", fence.BotID, fence.Generation).Count(&joined).Error; err != nil {
+	var joined []uint64
+	if err := tx.Model(&d.GenerationExit{}).Where("bot_id = ? AND generation > 0 AND generation <= ? AND joined_at IS NOT NULL", fence.BotID, fence.Generation).Order("generation").Pluck("generation", &joined).Error; err != nil {
 		return err
 	}
-	if uint64(joined) != fence.Generation {
+	missing, err := c.UncoveredDrain(fence, joined, func(row any) error { return tx.Find(row).Error })
+	if err != nil {
+		return errors.Join(c.ErrRecoveryBlocked, err)
+	}
+	if missing != "" {
 		return c.ErrRecoveryBlocked
 	}
 	return nil
@@ -113,8 +115,14 @@ func (s *Store) RecordGenerationExit(ctx context.Context, bot uint, version, gen
 	if bot == 0 || version == 0 || generation == 0 {
 		return c.ErrStale
 	}
-	tx := s.db.WithContext(ctx).Model(&d.GenerationExit{}).Where("bot_id = ? AND version = ? AND generation = ?", bot, version, generation).Update("joined_at", time.Now().UTC())
-	return result(tx, c.ErrStale)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Serialize a late join with the administrator's final gap snapshot.
+		if err := lockBot(tx, bot); err != nil {
+			return err
+		}
+		updated := tx.Model(&d.GenerationExit{}).Where("bot_id = ? AND version = ? AND generation = ?", bot, version, generation).Update("joined_at", time.Now().UTC())
+		return result(updated, c.ErrStale)
+	})
 }
 
 // GuardRecoveryWrite locks the runtime parent using this store's transaction-bound handle.

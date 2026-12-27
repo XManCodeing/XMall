@@ -49,10 +49,40 @@ func (service *ReplyService) Handle(ctx context.Context, bot uint, update r.Upda
 	if rowID == 0 && (errors.Is(err, c.ErrDenied) || errors.Is(err, r.ErrInvalidTransfer)) {
 		// Permanent input rejection must not occupy the serial inbox for eight
 		// retries. Persisted work and transient infrastructure failures still retry.
-		slog.WarnContext(ctx, "support_reply_rejected", "bot_id", bot, "update_id", update.ID)
-		return nil, nil
+		return nil, service.notifyRejected(ctx, bot, update)
 	}
 	return nil, err
+}
+
+// notifyRejected logs a content-free reason and tells staff in the same customer
+// topic. Topics that never belonged to a customer stay silent.
+func (service *ReplyService) notifyRejected(ctx context.Context, bot uint, update r.Update) error {
+	reason := "unclassified"
+	defer func() {
+		slog.WarnContext(ctx, "support_reply_rejected", "bot_id", bot, "update_id", update.ID, "reason", reason)
+	}()
+	notices, ok := service.Replies.(c.ReplyNotices)
+	if !ok || service.Queue == nil || service.Members == nil || service.Now == nil {
+		return nil
+	}
+	found, err := notices.RejectionReason(ctx, bot, update)
+	if err != nil {
+		return err
+	}
+	if found == "" {
+		reason = "not_customer_topic"
+		return nil
+	}
+	reason = found
+	route, err := service.Members.ResolveSupportRoute(ctx, bot)
+	if err != nil || route.ChatID != update.ChatID {
+		return nil // No current support route: the group cannot be written to.
+	}
+	request, err := notices.RejectionNotice(ctx, bot, update, reason, route.RouteVersion, service.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return service.Queue.EnqueueDelivery(ctx, *request)
 }
 
 // RecordNote explicitly records an internal note and never enqueues a delivery.
@@ -83,8 +113,11 @@ func (service *ReplyService) accept(ctx context.Context, bot uint, update r.Upda
 	if err = r.CheckExecutionFence(ctx, bot, route.Generation); err != nil {
 		return 0, err
 	}
-	if err = service.Members.AuthorizeSupportMember(ctx, bot, mapping.ChatID, update.UserID, mapping.RouteVersion); err != nil {
-		return 0, err
+	// Posting as the group already proves administrator rights; there is no user to look up.
+	if !c.AnonymousAdmin(update) {
+		if err = service.Members.AuthorizeSupportMember(ctx, bot, mapping.ChatID, update.UserID, mapping.RouteVersion); err != nil {
+			return 0, err
+		}
 	}
 	row, err := service.Store.AcceptDownstream(ctx, bot, update, note, now)
 	if err != nil {
@@ -127,8 +160,11 @@ func (service *ReplyService) AuthorizeTarget(ctx context.Context, bot uint, enve
 	if err = r.CheckExecutionFence(ctx, bot, route.Generation); err != nil {
 		return err
 	}
-	if err = service.Members.AuthorizeSupportMember(ctx, bot, row.SourceChatID, row.ActorID, row.RouteVersion); err != nil {
-		return err
+	// Actor zero is persisted only for a validated anonymous administrator.
+	if row.ActorID != 0 {
+		if err = service.Members.AuthorizeSupportMember(ctx, bot, row.SourceChatID, row.ActorID, row.RouteVersion); err != nil {
+			return err
+		}
 	}
 	if _, err = service.Store.CheckDownstream(ctx, bot, envelope, service.Now().UTC()); err != nil {
 		return err

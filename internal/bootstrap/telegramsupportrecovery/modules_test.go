@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	auditlog "github.com/XManCodeing/XMall/internal/modules/auditlog/domain"
 	admin "github.com/XManCodeing/XMall/internal/modules/identity/admin/domain"
 	gd "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	br "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/application/botreplacement"
@@ -23,6 +24,8 @@ import (
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/support/contract"
 	sd "github.com/XManCodeing/XMall/internal/modules/telegram/support/domain"
 	"github.com/glebarez/sqlite"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -421,7 +424,7 @@ func moduleFixture(t *testing.T, targetCount int) (*Adapter, br.ModuleRequest, *
 			t.Fatal(err)
 		}
 	}
-	check(db.AutoMigrate(&admin.Admin{}, &gd.Target{}, &gd.Route{}, &gd.ModuleConfig{}, &rd.Task{}, &rd.ScopeSlot{}, &rd.Step{}, &runtime.Instance{}, &runtime.GenerationExit{}, &runtime.Delivery{}, &sd.RestorationDownstreamLiability{}, &sd.RestorationCheckpoint{}, &sd.RestorationEntry{}, &sd.Session{}, &sd.Challenge{}, &sd.TopicOperation{}, &sd.TopicMapping{}, &sd.BufferedMessage{}, &sd.Downstream{}, &sd.SupportBlock{}, &sd.Album{}, &sd.AlbumItem{}, &sd.ReadyDispatch{}, &sd.ResolutionAudit{}, &sd.ReplyMapping{}))
+	check(db.AutoMigrate(&auditlog.AuthzAuditLog{}, &sd.DownstreamAlbum{}, &admin.Admin{}, &gd.Target{}, &gd.Route{}, &gd.ModuleConfig{}, &rd.Task{}, &rd.ScopeSlot{}, &rd.Step{}, &runtime.Instance{}, &runtime.GenerationExit{}, &runtime.Delivery{}, &sd.RestorationDownstreamLiability{}, &sd.RestorationCheckpoint{}, &sd.RestorationEntry{}, &sd.Session{}, &sd.Challenge{}, &sd.TopicOperation{}, &sd.TopicMapping{}, &sd.BufferedMessage{}, &sd.Downstream{}, &sd.SupportBlock{}, &sd.Album{}, &sd.AlbumItem{}, &sd.ReadyDispatch{}, &sd.ResolutionAudit{}, &sd.ReplyMapping{}))
 	now := time.Now().UTC()
 	check(db.Create(&admin.Admin{ID: 5, Username: "test", PasswordHash: "test", IsSuper: true}).Error)
 	request := br.ModuleRequest{TaskID: 9, ActorID: 5, Snapshot: rd.Snapshot{Old: rd.Endpoint{BotID: 1, TelegramID: 100}, New: rd.Endpoint{BotID: 2, TelegramID: 200}, ExpectedOld: rd.Versions{Config: 1, Generation: 1}, ExpectedNew: rd.Versions{Config: 1}, Scope: rd.Scope{BotIDs: []string{"1", "2"}, TelegramIDs: []string{"100", "200"}}}}
@@ -971,5 +974,329 @@ func TestNoTargetProofRequiresHistoricalEmptiness(t *testing.T) {
 	}
 	if _, err = a.Run(ctx, request); err == nil {
 		t.Fatal("missing source drain accepted")
+	}
+}
+
+// A closed session can be acknowledged without changing or migrating it. A
+// missing audit, changed source/child or another task must restore the liability.
+func TestArchiveSupportTaskAndObjectScope(t *testing.T) {
+	a, request, forum := moduleFixture(t, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := tasks.New(a.DB).Get(ctx, request.TaskID)
+	must(err)
+	for _, row := range []any{
+		&sd.Session{ID: 1, BotID: 1, UserID: 88, ChatID: 88, State: "closed", Version: 3},
+		&sd.Session{ID: 2, BotID: 1, UserID: 89, ChatID: 89, State: "closed", Version: 5},
+		&sd.Session{ID: 3, BotID: 2, UserID: 88, ChatID: 88, State: "closed", Version: 3},
+		&sd.TopicOperation{ID: 1, BotID: 1, SessionID: 1, TargetID: 42, ChatID: -100, RouteVersion: 3, State: "succeeded", Action: "create", Version: 2, Retired: true},
+		&sd.TopicMapping{ID: 1, BotID: 1, OperationID: 1, SessionID: 1, TargetID: 42, ChatID: -100, ThreadID: 4, RouteVersion: 3, State: "retired", Version: 2},
+		&sd.BufferedMessage{ID: 1, BotID: 1, SessionID: 1, UserID: 88, ChatID: 88, UpdateID: 22, State: "delivered", DeliveryID: 1, TargetChatID: -100, TargetThreadID: 4, RouteVersion: 3},
+		&sd.ReadyDispatch{ID: 1, MessageID: 1, BotID: 1, TopicID: 1, Version: 1},
+		&sd.ReplyMapping{ID: 1, BotID: 1, ChatID: -100, MessageID: 42, ThreadID: 4, TopicID: 1, SessionID: 1, BufferedMessageID: 1, DeliveryID: 1, UserID: 88, RouteVersion: 3},
+		&runtime.Delivery{ID: 1, BotID: 1, Key: "support:ready:1:1", Purpose: "support_ready", ChatID: -100, TelegramUserID: 88, Status: "sent", MessageID: 42},
+		&sd.Downstream{ID: 1, BotID: 1, SessionID: 1, UpdateID: 12, TopicID: 1, ReplyMappingID: 1, SourceChatID: -100, ThreadID: 4, RouteVersion: 3, UserID: 88, ChatID: 88, Kind: "reply", State: "delivered", DeliveryID: 2, Version: 2, DestinationMessageID: 33},
+		&runtime.Delivery{ID: 2, BotID: 1, Key: "support:reply:1", Purpose: "support_reply", ChatID: 88, TelegramUserID: 88, Status: "sent", MessageID: 33},
+	} {
+		must(a.DB.Create(row).Error)
+	}
+	items, err := SupportItems(ctx, a.DB, detail)
+	must(err)
+	if len(items) != 2 || items[0].Kind != "support" || items[0].ID != 1 || items[0].BotID != 1 || items[0].Blocker != "" || items[1].Blocker != "" {
+		t.Fatal(items)
+	}
+	input := rc.RepairInput{SessionID: 1, ExpectedVersion: detail.Task.Version, SnapshotRef: items[0].SnapshotRef, RequestKey: "archive-1", Reason: "closed", EvidenceRef: "case:1"}
+	archive := func(in rc.RepairInput) error {
+		return a.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error { return ArchiveSupport(ctx, tx, detail, request.ActorID, in) })
+	}
+	assertRemaining := func(n uint64) {
+		t.Helper()
+		proof, err := a.Run(ctx, request)
+		must(err)
+		if proof.Remaining != n || proof.LocalComplete != (n == 0) || proof.Unknown != 0 || proof.Receipt == "" || forum.calls != 0 {
+			t.Fatalf("remaining want=%d got=%+v", n, proof)
+		}
+	}
+	assertRemaining(2)
+	for _, change := range []func(*rc.RepairInput){
+		func(in *rc.RepairInput) { in.SessionID = 3 }, func(in *rc.RepairInput) { in.SessionID = 2 }, func(in *rc.RepairInput) { in.ExpectedVersion++ }, func(in *rc.RepairInput) { in.SnapshotRef = "stale" }, func(in *rc.RepairInput) { in.EvidenceRef = "" },
+	} {
+		bad := input
+		change(&bad)
+		if err := archive(bad); err == nil {
+			t.Fatal("invalid archive accepted")
+		}
+	}
+	must(a.DB.Exec("CREATE TRIGGER reject_archive BEFORE INSERT ON authz_audit_logs BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END").Error)
+	if err := archive(input); err == nil {
+		t.Fatal("audit failure ignored")
+	}
+	must(a.DB.Exec("DROP TRIGGER reject_archive").Error)
+	assertRemaining(2)
+	must(archive(input))
+	assertRemaining(1)
+	second := input
+	second.SessionID, second.RequestKey, second.SnapshotRef = 2, "archive-2", items[1].SnapshotRef
+	must(archive(second))
+	assertRemaining(0)
+	items, err = SupportItems(ctx, a.DB, detail)
+	must(err)
+	if len(items) != 0 {
+		t.Fatal("accepted archive still listed", items)
+	}
+	var original sd.Session
+	must(a.DB.First(&original, 1).Error)
+	if original.Version != 3 || original.BotID != 1 || original.State != "closed" {
+		t.Fatal("mutated source")
+	}
+	var count int64
+	must(a.DB.Model(&auditlog.AuthzAuditLog{}).Where("action = ?", archiveAction).Count(&count).Error)
+	if count != 2 {
+		t.Fatal("missing audit rows", count)
+	}
+	other := *detail
+	other.Task.ID++
+	other.Task.RequestKey = "other-task"
+	other.Task.PreflightRef = "other-task-preview"
+	must(a.DB.Create(&other.Task).Error)
+	remaining, err := scanArchives(a.DB.WithContext(ctx), &other, nil)
+	must(err)
+	if remaining != 2 {
+		t.Fatal("cross task exemption", remaining)
+	}
+	must(a.DB.Model(&sd.TopicMapping{}).Where("id = ?", 1).UpdateColumn("version", 3).Error)
+	assertRemaining(1)
+	if err := archive(input); err == nil {
+		t.Fatal("stale child snapshot accepted")
+	}
+	must(a.DB.Model(&sd.Session{}).Where("id = ?", 2).UpdateColumn("version", 6).Error)
+	assertRemaining(2)
+}
+
+func TestArchiveSupportBlocksOpenPendingAndOrphanRows(t *testing.T) {
+	a, request, _ := moduleFixture(t, 0)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := tasks.New(a.DB).Get(ctx, request.TaskID)
+	must(err)
+	must(a.DB.Create(&sd.Session{ID: 1, BotID: 1, UserID: 88, ChatID: 88, State: "suspended", Version: 1}).Error)
+	blocked := func(reason string) {
+		t.Helper()
+		items, err := SupportItems(ctx, a.DB, detail)
+		must(err)
+		if len(items) != 1 || items[0].Blocker != reason {
+			t.Fatalf("want blocker %s got %+v", reason, items)
+		}
+		in := rc.RepairInput{ExpectedVersion: detail.Task.Version, RequestKey: "archive-blocked", Reason: "test", EvidenceRef: "case:1", SessionID: 1, SnapshotRef: items[0].SnapshotRef}
+		if err := a.DB.Transaction(func(tx *gorm.DB) error { return ArchiveSupport(ctx, tx, detail, request.ActorID, in) }); err == nil {
+			t.Fatal("blocked archive accepted", reason)
+		}
+	}
+	blocked("consultation_open")
+	must(a.DB.Model(&sd.Session{}).Where("id=1").Update("state", "closed").Error)
+	for _, tc := range []struct {
+		reason string
+		row    any
+	}{
+		{"pending_operation", &sd.TopicOperation{BotID: 1, SessionID: 1, TargetID: 1, RouteVersion: 1, ChatID: -100, State: "unknown"}},
+		{"orphan_topic", &sd.TopicMapping{BotID: 1, SessionID: 1, OperationID: 77, State: "retired"}},
+		{"pending_message", &sd.BufferedMessage{BotID: 1, SessionID: 1, State: "sending"}},
+		{"pending_message", &sd.BufferedMessage{BotID: 1, SessionID: 1, State: "unknown"}},
+		{"pending_challenge", &sd.Challenge{BotID: 1, SessionID: 1, UserID: 88, ChatID: 88, State: "verifying"}},
+		{"pending_downstream", &sd.Downstream{BotID: 1, SessionID: 1, Kind: "reply", State: "unknown"}},
+		{"orphan_reply", &sd.ReplyMapping{BotID: 1, SessionID: 1, BufferedMessageID: 44}},
+		{"pending_album", &sd.Album{BotID: 1, SessionID: 1, State: "collecting"}},
+	} {
+		must(a.DB.Create(tc.row).Error)
+		blocked(tc.reason)
+		must(a.DB.Delete(tc.row).Error)
+	}
+	must(a.DB.Create(&sd.BufferedMessage{ID: 77, BotID: 1, SessionID: 1, State: "cancelled"}).Error)
+	must(a.DB.Create(&sd.ReadyDispatch{BotID: 1, MessageID: 77}).Error)
+	blocked("pending_dispatch")
+	must(a.DB.Where("id=77").Delete(&sd.BufferedMessage{}).Error)
+	must(a.DB.Where("id=1").Delete(&sd.Session{}).Error)
+	must(a.DB.Create(&sd.TopicOperation{BotID: 1, SessionID: 77, State: "failed"}).Error)
+	must(a.DB.Create(&sd.Downstream{BotID: 1, SessionID: 77, Kind: "reply", State: "pending"}).Error)
+	must(a.DB.Create(&runtime.Delivery{BotID: 1, Key: "support:ready:77:88", Status: "unknown"}).Error)
+	proof, err := a.Run(ctx, request)
+	must(err)
+	if proof.LocalComplete || proof.Remaining != 4 {
+		t.Fatal("orphan records skipped", proof)
+	}
+}
+
+func TestArchiveSupportRequiresNoCurrentSupportTarget(t *testing.T) {
+	a, request, _ := moduleFixture(t, 1)
+	ctx := context.Background()
+	detail, err := tasks.New(a.DB).Get(ctx, request.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := SupportItems(ctx, a.DB, detail)
+	if err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+	in := rc.RepairInput{SessionID: 1, ExpectedVersion: detail.Task.Version, RequestKey: "invalid", Reason: "test", EvidenceRef: "case:1", SnapshotRef: "forged"}
+	if err := a.DB.Transaction(func(tx *gorm.DB) error { return ArchiveSupport(ctx, tx, detail, request.ActorID, in) }); err == nil {
+		t.Fatal("archive replaced normal restoration")
+	}
+}
+
+// SQLite accepts an unquoted KEY column, so check the real queries on the other
+// dialects. DryRun builds SQL without connecting to a database server.
+func TestArchiveQueriesQuoteReservedKeyColumn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dialector gorm.Dialector
+		quoted    string
+	}{
+		"mysql":    {mysql.New(mysql.Config{DSN: "unused:unused@tcp(127.0.0.1:1)/unused", SkipInitializeWithVersion: true}), "`key`"},
+		"postgres": {postgres.New(postgres.Config{DSN: "host=127.0.0.1 port=1 user=unused dbname=unused"}), `"key"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := gorm.Open(tc.dialector, &gorm.Config{DryRun: true, DisableAutomaticPing: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var queries []string
+			capture := func(tx *gorm.DB) {
+				if sql := tx.Statement.SQL.String(); strings.Contains(sql, "telegram_bot_deliveries") {
+					queries = append(queries, sql)
+				}
+			}
+			if err := db.Callback().Query().After("gorm:query").Register("test:capture", capture); err != nil {
+				t.Fatal(err)
+			}
+			detail := &rc.Detail{Snapshot: rd.Snapshot{Old: rd.Endpoint{BotID: 1}, New: rd.Endpoint{BotID: 2}}}
+			if _, err := archiveRemaining(db, detail); err != nil {
+				t.Fatal(err)
+			}
+			graph := archiveGraph{Session: sd.Session{ID: 1, BotID: 1}, Messages: []sd.BufferedMessage{{ID: 1}}}
+			if err := graph.load(db, false); err != nil {
+				t.Fatal(err)
+			}
+			if len(queries) != 2 {
+				t.Fatalf("expected both delivery lookups, got %d: %v", len(queries), queries)
+			}
+			for _, sql := range queries {
+				if !strings.Contains(sql, tc.quoted) || strings.Contains(sql, "(key ") || strings.Contains(sql, " key ") {
+					t.Fatalf("unquoted reserved column: %s", sql)
+				}
+			}
+		})
+	}
+}
+
+// An open consultation cannot be closed by a fenced Bot. Archiving ends it and
+// cancels unsent work, while anything already prepared for sending still blocks.
+func TestArchiveSupportClosesOpenConsultation(t *testing.T) {
+	a, request, _ := moduleFixture(t, 0)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := tasks.New(a.DB).Get(ctx, request.TaskID)
+	must(err)
+	lease := time.Now().UTC().Add(-time.Hour)
+	for _, row := range []any{
+		&sd.Session{ID: 1, BotID: 1, UserID: 88, ChatID: 88, State: "open", Version: 4, ChallengeID: 1},
+		&sd.Challenge{ID: 1, Ref: "c1", BotID: 1, SessionID: 1, UserID: 88, ChatID: 88, State: "pending", Version: 1, NoticePending: true},
+		&sd.TopicOperation{ID: 1, BotID: 1, SessionID: 1, TargetID: 42, ChatID: -100, RouteVersion: 3, State: "succeeded", Action: "create", Version: 1},
+		&sd.TopicMapping{ID: 1, BotID: 1, OperationID: 1, SessionID: 1, TargetID: 42, ChatID: -100, ThreadID: 4, RouteVersion: 3, State: "open", Version: 1},
+		&sd.BufferedMessage{ID: 1, BotID: 1, SessionID: 1, UserID: 88, ChatID: 88, UpdateID: 1, State: "ready", PayloadCipher: "kept"},
+		&sd.BufferedMessage{ID: 2, BotID: 1, SessionID: 1, UserID: 88, ChatID: 88, UpdateID: 2, State: "claimed", Claim: "dead", LeaseUntil: &lease},
+		&sd.Album{ID: 1, BotID: 1, ChatID: 88, MediaGroupID: "g", SessionID: 1, LeaderID: 2, Count: 1, State: "collecting"},
+		&sd.AlbumItem{ID: 1, AlbumID: 1, BufferedMessageID: 2, SourceMessageID: 7},
+		&sd.Downstream{ID: 1, BotID: 1, SessionID: 1, UpdateID: 3, TopicID: 1, SourceChatID: -100, ThreadID: 4, RouteVersion: 3, UserID: 88, ChatID: 88, Kind: "reply", State: "pending", EnvelopeCipher: "secret", Version: 1},
+		&runtime.Delivery{ID: 1, BotID: 1, Key: "support:challenge:c1", Purpose: "support_gate", Status: "pending"},
+	} {
+		must(a.DB.Create(row).Error)
+	}
+	list := func() rc.RepairItem {
+		t.Helper()
+		items, err := SupportItems(ctx, a.DB, detail)
+		must(err)
+		if len(items) != 1 {
+			t.Fatal("expected one consultation", items)
+		}
+		return items[0]
+	}
+	archive := func(item rc.RepairItem) error {
+		in := rc.RepairInput{SessionID: 1, ExpectedVersion: detail.Task.Version, SnapshotRef: item.SnapshotRef, RequestKey: "close-1", Reason: "customer informed", EvidenceRef: "case:1"}
+		return a.DB.Transaction(func(tx *gorm.DB) error { return ArchiveSupport(ctx, tx, detail, request.ActorID, in) })
+	}
+	state := func() string {
+		t.Helper()
+		var session sd.Session
+		must(a.DB.Take(&session, 1).Error)
+		return session.State
+	}
+
+	// A prepared dispatch or an existing send attempt may have reached Telegram.
+	dispatch := &sd.ReadyDispatch{ID: 1, MessageID: 1, BotID: 1, TopicID: 1, Version: 1}
+	must(a.DB.Create(dispatch).Error)
+	if item := list(); item.Blocker != "pending_message" || archive(item) == nil || state() != "open" {
+		t.Fatal("prepared dispatch was cancelled", item)
+	}
+	must(a.DB.Delete(dispatch).Error)
+	attempt := &runtime.Delivery{ID: 2, BotID: 1, Key: "support:reply:1", Purpose: "support_reply", Status: "unknown"}
+	must(a.DB.Create(attempt).Error)
+	if item := list(); item.Blocker == "" || archive(item) == nil || state() != "open" {
+		t.Fatal("uncertain reply was cancelled", item)
+	}
+	must(a.DB.Delete(attempt).Error)
+
+	item := list()
+	if item.Blocker != "" || item.Detail != "open" {
+		t.Fatal("open consultation cannot be ended", item)
+	}
+	must(a.DB.Exec("CREATE TRIGGER reject_close BEFORE UPDATE ON telegram_support_downstreams BEGIN SELECT RAISE(ABORT, 'write failed'); END").Error)
+	if archive(item) == nil || state() != "open" {
+		t.Fatal("partial close survived")
+	}
+	must(a.DB.Exec("DROP TRIGGER reject_close").Error)
+	var audits int64
+	must(a.DB.Model(&auditlog.AuthzAuditLog{}).Count(&audits).Error)
+	if audits != 0 {
+		t.Fatal("audit survived rollback")
+	}
+	must(archive(item))
+	proof, err := a.Run(ctx, request)
+	must(err)
+	if !proof.LocalComplete || proof.Remaining != 0 || state() != "closed" {
+		t.Fatalf("archive did not release the consultation: %+v", proof)
+	}
+	var message sd.BufferedMessage
+	var reply sd.Downstream
+	var album sd.Album
+	must(a.DB.Take(&message, 1).Error)
+	must(a.DB.Take(&reply, 1).Error)
+	must(a.DB.Take(&album, 1).Error)
+	if message.State != "cancelled" || message.PayloadCipher != "kept" || reply.State != "cancelled" || reply.EnvelopeCipher != "" || album.State != "cancelled" {
+		t.Fatal("unsent work was not cancelled", message.State, reply.State, album.State)
+	}
+	var row auditlog.AuthzAuditLog
+	must(a.DB.Take(&row).Error)
+	if row.DetailJSON["original_state"] != "open" {
+		t.Fatal("audit lost the original state", row.DetailJSON)
+	}
+	// An uncertain verification prompt is not an expired one.
+	must(a.DB.Model(&runtime.Delivery{}).Where("id = 1").Update("status", "unknown").Error)
+	if proof, err = a.Run(ctx, request); err != nil || proof.LocalComplete {
+		t.Fatal("unknown prompt ignored", proof, err)
 	}
 }

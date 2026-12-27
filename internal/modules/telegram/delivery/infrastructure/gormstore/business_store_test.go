@@ -6,15 +6,17 @@ import (
 	identitydomain "github.com/XManCodeing/XMall/internal/modules/identity/externalidentity/domain"
 	userdomain "github.com/XManCodeing/XMall/internal/modules/identity/user/domain"
 	delivery "github.com/XManCodeing/XMall/internal/modules/telegram/delivery/contract"
+	groupsdomain "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	runtimedomain "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestCurrentSourceRequiresUnambiguousPrivateContact(t *testing.T) {
-	for _, scenario := range []string{"valid", "no_contact", "two_bots", "revoked", "disabled_user", "group", "unreachable", "wrong_user", "disabled_bot", "external_bot", "two_identities", "specified_bot"} {
+	for _, scenario := range []string{"valid", "no_contact", "two_bots", "revoked", "disabled_user", "group", "unreachable", "wrong_user", "disabled_bot", "external_bot", "two_identities", "specified_bot", "support_only_other", "support_only_single"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:source_%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
 			if err != nil {
@@ -23,7 +25,7 @@ func TestCurrentSourceRequiresUnambiguousPrivateContact(t *testing.T) {
 			sqlDB, _ := db.DB()
 			sqlDB.SetMaxOpenConns(1)
 			t.Cleanup(func() { sqlDB.Close() })
-			if err := db.AutoMigrate(&userdomain.User{}, &identitydomain.Identity{}, &runtimedomain.Contact{}, &runtimedomain.Instance{}, &delivery.Event{}); err != nil {
+			if err := db.AutoMigrate(&userdomain.User{}, &identitydomain.Identity{}, &runtimedomain.Contact{}, &runtimedomain.Instance{}, &groupsdomain.ModuleConfig{}, &delivery.Event{}); err != nil {
 				t.Fatal(err)
 			}
 			must := func(err error) {
@@ -49,7 +51,13 @@ func TestCurrentSourceRequiresUnambiguousPrivateContact(t *testing.T) {
 				must(db.Create(&contact).Error)
 			}
 			var requested uint
-			if scenario == "two_bots" || scenario == "specified_bot" {
+			if scenario == "support_only_single" {
+				must(db.Create(&groupsdomain.ModuleConfig{BotInstanceID: 7, Partition: "shop", Version: 1}).Error)
+			}
+			if scenario == "support_only_other" {
+				must(db.Create(&groupsdomain.ModuleConfig{BotInstanceID: 9, Partition: "shop", Version: 1}).Error)
+			}
+			if scenario == "two_bots" || scenario == "specified_bot" || scenario == "support_only_other" {
 				must(db.Create(&runtimedomain.Instance{ID: 9, TelegramID: 99, Enabled: true, Mode: "internal"}).Error)
 				must(db.Create(&runtimedomain.Contact{BotID: 9, UserID: 1, TelegramUserID: 8, ChatID: 8, Reachable: true}).Error)
 				if scenario == "specified_bot" {
@@ -84,7 +92,7 @@ func TestCurrentSourceRequiresUnambiguousPrivateContact(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				want := scenario == "valid" || scenario == "specified_bot"
+				want := scenario == "valid" || scenario == "specified_bot" || strings.HasPrefix(scenario, "support_only")
 				if (source != nil) != want {
 					t.Fatalf("source=%+v want destination=%v", source, want)
 				}

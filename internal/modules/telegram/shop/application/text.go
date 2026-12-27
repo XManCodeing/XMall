@@ -40,6 +40,9 @@ func text(l, k string) string {
 var texts = map[string][3]string{
 	"nav_back":                     {"返回上一级", "返回上一級", "Back"},
 	"identity_unavailable":         {"当前身份无法使用，请先在网站检查账号绑定。", "目前身分無法使用，請先在網站檢查帳號綁定。", "This identity cannot be used. Please check your account binding on the website."},
+	"support_only_welcome":         {"你好，这里是客服。请直接发送你的问题，我们会尽快回复。", "你好，這裡是客服。請直接傳送你的問題，我們會盡快回覆。", "Hello, this is support. Send your question here and we will reply as soon as possible."},
+	"support_only_unavailable":     {"客服暂不可用，请稍后再试。", "客服暫不可用，請稍後再試。", "Support is temporarily unavailable. Please try again later."},
+	"support_only_button":          {"本机器人仅提供客服，请直接发送你的问题。", "本機器人僅提供客服，請直接傳送你的問題。", "This bot only provides support. Please send your question."},
 	"support_unavailable":          {"客服暂不可用，请稍后再试。你仍可通过菜单浏览商品。", "客服暫不可用，請稍後再試。你仍可透過選單瀏覽商品。", "Support is temporarily unavailable. Please try again later. You can still browse products from the menu."},
 	"registration_disabled":        {"当前机器人暂未开放注册，请先在网站绑定已有账号。", "目前機器人暫未開放註冊，請先在網站綁定已有帳號。", "Registration is disabled for this bot. Link an existing account on the website."},
 	"account_disabled":             {"账号已被禁用，请联系管理员。", "帳號已被停用，請聯絡管理員。", "Your account is disabled. Contact an administrator."},

@@ -731,8 +731,10 @@ func TestTelegramGroupRoutesEnforceRBAC(t *testing.T) {
 		Resume: func(context.Context, uint, uint64, uint) (*recoverydomain.Task, error) {
 			return nil, recoverycontract.ErrInvalid
 		},
-	}).WithSupportManagement(supportManagementRBAC{}))
-	if len(router.Routes()) != 20 {
+	}).WithSupportManagement(supportManagementRBAC{}).WithRepairManagement(struct {
+		recoverycontract.RepairManagement
+	}{}))
+	if len(router.Routes()) != 24 {
 		t.Fatal("missing groups routes")
 	}
 	for _, route := range router.Routes() {

@@ -57,11 +57,8 @@ func TestDeliveryKeySQLDialects(t *testing.T) {
 					return guardInviteEnqueue(db, &d.Delivery{BotID: 1, Key: "membership-invite:8:update:1:0", Purpose: "panel"})
 				}},
 				{"expired_claim", " NOT LIKE ", "membership-invite:%", func() error {
-					_, err := store.ClaimDelivery(ctx, 1, "claim", time.Now().Add(time.Minute))
-					if errors.Is(err, c.ErrStale) { // DryRun never updates a real delivery row.
-						return nil
-					}
-					return err
+					// DryRun finds no lapsed rows, so exercise the per-row statements directly.
+					return expireDeliveryClaim(db, 1, 1, time.Now().UTC())
 				}},
 			}
 			for _, test := range cases {

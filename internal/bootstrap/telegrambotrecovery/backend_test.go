@@ -2,24 +2,40 @@ package telegrambotrecovery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	membership "github.com/XManCodeing/XMall/internal/bootstrap/telegrammembershiprecovery"
+	repair "github.com/XManCodeing/XMall/internal/bootstrap/telegramrepair"
+	serviceSupport "github.com/XManCodeing/XMall/internal/bootstrap/telegramsupportrecovery"
+	auditlog "github.com/XManCodeing/XMall/internal/modules/auditlog/domain"
+	admin "github.com/XManCodeing/XMall/internal/modules/identity/admin/domain"
 	broadcast "github.com/XManCodeing/XMall/internal/modules/telegram/broadcast/domain"
 	gc "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	groups "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
+	groupapi "github.com/XManCodeing/XMall/internal/modules/telegram/groups/infrastructure/botapi"
 	groupstore "github.com/XManCodeing/XMall/internal/modules/telegram/groups/infrastructure/gormstore"
+	mc "github.com/XManCodeing/XMall/internal/modules/telegram/membership/contract"
 	member "github.com/XManCodeing/XMall/internal/modules/telegram/membership/domain"
+	membershipstore "github.com/XManCodeing/XMall/internal/modules/telegram/membership/infrastructure/gormstore/routerecovery"
 	app "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/application/botreplacement"
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/domain"
 	tasks "github.com/XManCodeing/XMall/internal/modules/telegram/recovery/infrastructure/gormstore"
+	runtimeapp "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/application"
 	rc "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 	rd "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/domain"
 	bots "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/infrastructure/gormstore"
+	shop "github.com/XManCodeing/XMall/internal/modules/telegram/shop/application"
+	shopcontract "github.com/XManCodeing/XMall/internal/modules/telegram/shop/contract"
 	support "github.com/XManCodeing/XMall/internal/modules/telegram/support/domain"
+	"github.com/XManCodeing/XMall/internal/platform/telegramapi"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
+	"io"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,6 +110,498 @@ func preview(t *testing.T, service *app.Service) (*d.Task, context.Context) {
 		t.Fatal(err)
 	}
 	return task, ctx
+}
+
+// Zero targets still require an authenticated destination, both actual modules and both drains.
+type identityTransport struct {
+	db    *gorm.DB
+	calls int
+	id    int64
+}
+
+func (transport *identityTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	transport.calls++
+	if !strings.HasSuffix(request.URL.Path, "/getMe") {
+		return nil, errors.New("unexpected per-chat probe")
+	}
+	var count int64
+	if err := transport.db.WithContext(request.Context()).Model(&d.Task{}).Count(&count).Error; err != nil {
+		return nil, err
+	}
+	body := fmt.Sprintf(`{"ok":true,"result":{"id":%d,"is_bot":true,"username":"test"}}`, transport.id)
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+}
+
+type recoveryCipher struct{}
+
+func (recoveryCipher) Open(s string) (string, error) { return s, nil }
+func (recoveryCipher) Seal(s string) (string, error) { return s, nil }
+
+type testForum struct{ rc.ForumTopicAPI }
+type combinedModules []app.Modules
+
+func (modules combinedModules) ContinueBot(ctx context.Context, in app.ModuleRequest) ([]app.ModuleProof, error) {
+	var all []app.ModuleProof
+	for _, module := range modules {
+		proofs, err := module.ContinueBot(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, proofs...)
+	}
+	return all, nil
+}
+
+func TestZeroTargetsRequireIdentityDrainAndBothModules(t *testing.T) {
+	db, service, _ := fixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, model := range []any{&groups.Target{}, &groups.Route{}} {
+		must(db.Where("bot_instance_id = 1").Delete(model).Error)
+	}
+	if _, err := service.Backend.Snapshot(context.Background(), 1, 2); !errors.Is(err, c.ErrStale) {
+		t.Fatal("dangling module accepted", err)
+	}
+	must(db.Model(&groups.ModuleConfig{}).Where("bot_instance_id = 1").Update("target_id", 0).Error)
+	must(db.Model(&rd.Instance{}).Where("id = 2").Update("token_cipher", "synthetic").Error)
+	must(db.AutoMigrate(append(membershipstore.Models(), &admin.Admin{}, &auditlog.AuthzAuditLog{}, &member.OrderItemSnapshot{}, &support.RestorationEntry{}, &support.RestorationCheckpoint{}, &support.RestorationDownstreamLiability{}, &support.Downstream{}, &support.BufferedMessage{}, &support.Challenge{}, &support.Album{}, &support.AlbumItem{}, &support.DownstreamAlbum{})...))
+	must(db.Create(&admin.Admin{ID: 9, Username: "test", IsSuper: true}).Error)
+	must(db.Create(&support.Session{BotID: 1, UserID: 99, ChatID: 99, State: "closed", Version: 4}).Error)
+	store, err := membershipstore.New(db)
+	must(err)
+	members := &membership.Modules{Store: store, Recovery: &membershipstore.BotRecovery{Store: store}}
+	supports := serviceSupport.New(db, recoveryCipher{}, testForum{}, service.Authorize)
+	transport := &identityTransport{db: db, id: 999}
+	service.Probe = &groupapi.Adapter{Store: bots.New(db), Cipher: recoveryCipher{}, Options: []telegramapi.Option{telegramapi.WithHTTPClient(&http.Client{Transport: transport})}}
+	service.Modules = combinedModules{members, supports}
+	task, ctx := preview(t, service)
+	task, err = service.Confirm(ctx, task.ID, c.Confirmation{ActorID: 9, ExpectedVersion: task.Version, PreflightRef: task.PreflightRef})
+	must(err)
+	if _, err = service.Resume(ctx, task.ID, task.Version, 9); !errors.Is(err, rc.ErrRecoveryBlocked) || transport.calls != 0 {
+		t.Fatal("missing stop evidence accepted", err)
+	}
+	must(bots.New(db).RecordGenerationExit(ctx, 1, 3, 1))
+	task, err = service.Resume(ctx, task.ID, task.Version, 9)
+	if !errors.Is(err, gc.ErrCapability) || task.State != d.Switching || transport.calls != 1 {
+		t.Fatal("unverified destination accepted", err)
+	}
+	transport.id = 102
+	task, err = service.Resume(ctx, task.ID, task.Version, 9)
+	if !errors.Is(err, app.ErrContinuationRequired) || task.State != d.Recovering {
+		t.Fatal("unarchived session ignored", err)
+	}
+	repairs := &Repairs{DB: db, Authorize: func(_ context.Context, actor uint, path, method string, privileged bool) error {
+		if actor != 9 || !privileged || !(method == "GET" && strings.HasSuffix(path, "/repair-items") || method == "POST" && strings.HasSuffix(path, "/archive-support")) {
+			return c.ErrInvalid
+		}
+		return nil
+	}}
+	items, err := repairs.RepairItems(ctx, task.ID, 9)
+	must(err)
+	if len(items) != 1 || items[0].Kind != "support" || items[0].Blocker != "" {
+		t.Fatal("expected archive candidate", items)
+	}
+	in := c.RepairInput{ExpectedVersion: task.Version, RequestKey: "case-9", Reason: "closed consultation", EvidenceRef: "case:9", SessionID: items[0].ID, SnapshotRef: items[0].SnapshotRef}
+	must(repairs.Repair(ctx, task.ID, 9, "archive-support", in))
+	must(repairs.Repair(ctx, task.ID, 9, "archive-support", in))
+	var decisions int64
+	must(db.Model(&auditlog.AuthzAuditLog{}).Where("action = ?", "archive_support").Count(&decisions).Error)
+	if decisions != 1 {
+		t.Fatal("non-idempotent archive decision", decisions)
+	}
+	for _, single := range []app.Modules{members, supports} {
+		service.Modules = single
+		if _, err := service.Resume(ctx, task.ID, task.Version, 9); !errors.Is(err, app.ErrContinuationRequired) {
+			t.Fatal("single module proof released task", err)
+		}
+	}
+	if _, err = New(db).Finalize(ctx, task.ID, task.Version); !errors.Is(err, c.ErrStale) {
+		t.Fatal("finalized without both receipts", err)
+	}
+	service.Modules = combinedModules{members, supports}
+	task, err = service.Resume(ctx, task.ID, task.Version, 9)
+	must(err)
+	if task.State != d.Completed || transport.calls != 5 {
+		t.Fatal("missing identity checks", task.State, transport.calls)
+	}
+	var steps []d.Step
+	must(db.Where("task_id = ? AND business_key LIKE ? AND state = ?", task.ID, "bot.module.%", d.StepSucceeded).Find(&steps).Error)
+	if len(steps) != 2 || steps[0].ResultCode == "" || steps[1].ResultCode == "" || steps[0].ResultCode == steps[1].ResultCode {
+		t.Fatal("missing independent proofs")
+	}
+	old, err := bots.New(db).Get(ctx, 1)
+	must(err)
+	dest, err := bots.New(db).Get(ctx, 2)
+	must(err)
+	if old.RecoveryTaskID != task.ID || dest.RecoveryTaskID != 0 || dest.Enabled || dest.State != "stopped" {
+		t.Fatal("unsafe endpoint release")
+	}
+}
+
+type emptyPlatform struct{ mc.RecoveryAccessPlatform }
+
+func (p emptyPlatform) MembershipRecoveryPlatform(mc.BotRouteRecoveryRequest) mc.RecoveryAccessPlatform {
+	return p
+}
+
+// Use a real encrypted shop envelope. PreparePanel changes the durable operation
+// to send on first contact; the original encrypted operation remains edit.
+func displayDelivery(t *testing.T, mgr *runtimeapp.Manager) rd.Delivery {
+	t.Helper()
+	message := rc.Message{TargetType: rc.TargetShopPrivate, ChatID: 88, OwnerUserID: 55, Purpose: "panel", Operation: "edit", PanelEpoch: "epoch", PanelRevision: 1, ParseMode: "HTML", Text: "No orders here yet."}
+	payload, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := mgr.Seal(string(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rd.Delivery{BotID: 1, Key: "update:12:0", ChatID: 88, TelegramUserID: 88, UserID: 55, PayloadCipher: cipher, Status: "unknown", Attempts: 1, Operation: "send", Purpose: "panel", PanelEpoch: "epoch", PanelRevision: 1, MessageKind: "text"}
+}
+
+func TestDisplayPanelRejectsEncryptedBusinessAndClaims(t *testing.T) {
+	db, _, _ := fixture(t)
+	mgr := runtimeapp.NewManager(bots.New(db), nil, "synthetic-recovery")
+	row := displayDelivery(t, mgr)
+	row.ID = 99
+	plain, err := mgr.Open(row.PayloadCipher)
+	if err != nil || !mgr.DisplayPanel(&row, nil, shop.IsDisplayPanel) {
+		t.Fatal("expected a known display-only panel", err)
+	}
+	for name, alter := range map[string]func(*rc.Message){
+		"invitation": func(m *rc.Message) { m.InviteDelivery = &rc.InviteDeliveryRef{InviteID: 1, TargetID: 10} },
+		"benefit":    func(m *rc.Message) { m.ReminderDelivery = &rc.ReminderDeliveryRef{} },
+		"fulfillment": func(m *rc.Message) {
+			m.BusinessRef = "fulfillment:1"
+		},
+		"attachment": func(m *rc.Message) { m.FileID = "document" },
+		"unknown":    func(m *rc.Message) { m.Text = "custom message" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var msg rc.Message
+			if err := json.Unmarshal([]byte(plain), &msg); err != nil {
+				t.Fatal(err)
+			}
+			alter(&msg)
+			payload, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unsafe := row
+			unsafe.PayloadCipher, err = mgr.Seal(string(payload))
+			if err != nil || mgr.DisplayPanel(&unsafe, nil, shop.IsDisplayPanel) {
+				t.Fatal("business or unrecognized payload passed", err)
+			}
+		})
+	}
+	for _, alter := range []func(*rd.Delivery){
+		func(d *rd.Delivery) { d.Claim = "worker" },
+		func(d *rd.Delivery) { d.ReceiptClaim = "receipt" },
+		func(d *rd.Delivery) { d.PayloadHeld = true },
+		func(d *rd.Delivery) { d.PayloadCipher = "unreadable" },
+	} {
+		unsafe := row
+		alter(&unsafe)
+		if mgr.DisplayPanel(&unsafe, nil, shop.IsDisplayPanel) {
+			t.Fatal("claimed, retained or unreadable delivery passed")
+		}
+	}
+}
+
+type shopIdentity struct{ shopcontract.Identity }
+
+func (shopIdentity) Resolve(context.Context, shopcontract.Actor, bool) (uint, error) {
+	return 55, nil
+}
+
+// Exercise the production shop renderer, encrypted session, claimed send and timeout.
+func timeoutHome(t *testing.T, db *gorm.DB, mgr *runtimeapp.Manager) rd.Delivery {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, store := t.Context(), bots.New(db)
+	service := shop.New(shop.Dependencies{Identity: shopIdentity{}, Store: store, Secret: "synthetic-recovery"})
+	messages, err := service.Handle(ctx, 1, rc.Update{ID: 12, ChatID: 88, UserID: 88, Text: "/start", Private: true})
+	must(err)
+	if len(messages) != 1 || len(messages[0].Buttons) == 0 {
+		t.Fatal("expected the shop home keyboard")
+	}
+	msg := messages[0]
+	msg.TargetType = msg.TargetType.Normalize()
+	payload, err := json.Marshal(msg)
+	must(err)
+	cipher, err := mgr.Seal(string(payload))
+	must(err)
+	must(store.Enqueue(ctx, &rd.Delivery{BotID: 1, Key: "update:12:0", ChatID: 88, TelegramUserID: 88, UserID: msg.OwnerUserID, PayloadCipher: cipher,
+		Operation: msg.Operation, Purpose: msg.Purpose, PanelEpoch: msg.PanelEpoch, PanelRevision: msg.PanelRevision}))
+	row, err := store.ClaimDelivery(ctx, 1, "test", time.Now().Add(time.Minute))
+	must(err)
+	if row == nil {
+		t.Fatal("shop delivery was not claimed")
+	}
+	must(store.PreparePanel(ctx, row, &msg))
+	if row.Operation != "send" {
+		t.Fatal("initial panel was not sent")
+	}
+	must(store.FinishPanel(ctx, row, "unknown", rc.DeliveryResult{}, "timeout", time.Time{}))
+	var after rd.Delivery
+	must(db.Take(&after, row.ID).Error)
+	return after
+}
+
+func TestOneWaiverRescansAllMembershipTargets(t *testing.T) {
+	for _, count := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("targets-%d", count), func(t *testing.T) {
+			db, service, _ := fixture(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			must(db.AutoMigrate(append(membershipstore.Models(), &rd.DrainAttestation{}, &admin.Admin{}, &auditlog.AuthzAuditLog{}, &member.OrderItemSnapshot{}, &member.InviteCleanupCycle{}, &member.InviteCleanupItem{}, &member.AccessResult{}, &member.LedgerSource{}, &member.LedgerProjection{}, &member.LedgerRevocation{}, &support.RestorationEntry{}, &support.RestorationCheckpoint{}, &support.RestorationDownstreamLiability{}, &support.Downstream{}, &support.BufferedMessage{}, &support.Challenge{}, &support.Album{}, &support.AlbumItem{}, &support.DownstreamAlbum{})...))
+			must(db.Create(&admin.Admin{ID: 9, Username: "operator", IsSuper: true}).Error)
+			must(db.Model(&groups.ModuleConfig{}).Where("bot_instance_id = 1").Update("target_id", 0).Error)
+			if count == 0 {
+				must(db.Where("bot_instance_id = 1").Delete(&groups.Target{}).Error)
+				must(db.Where("bot_instance_id = 1").Delete(&groups.Route{}).Error)
+				must(db.Model(&rd.Instance{}).Where("id = 2").Update("token_cipher", "synthetic").Error)
+				service.Probe = &groupapi.Adapter{Store: bots.New(db), Cipher: recoveryCipher{}, Options: []telegramapi.Option{telegramapi.WithHTTPClient(&http.Client{Transport: &identityTransport{db: db, id: 102}})}}
+			} else {
+				must(db.Model(&groups.Target{}).Where("bot_instance_id = 1").Updates(map[string]any{"purpose": "membership", "enabled": true}).Error)
+				must(db.Create(&groups.Route{TargetID: 10, BotInstanceID: 1, TelegramChatID: -1001, RouteVersion: 4}).Error)
+				if count == 1 {
+					must(db.Delete(&groups.Target{}, 11).Error)
+				} else {
+					must(db.Create(&groups.Route{TargetID: 11, BotInstanceID: 1, TelegramChatID: -1002, RouteVersion: 1}).Error)
+				}
+			}
+			mgr := runtimeapp.NewManager(bots.New(db), nil, "synthetic-recovery")
+			var panel rd.Delivery
+			if count == 0 {
+				panel = displayDelivery(t, mgr)
+				must(db.Create(&panel).Error)
+			} else {
+				panel = timeoutHome(t, db, mgr)
+				if count == 1 {
+					// Normal cleanup clears an expired session's actions but not its unknown delivery.
+					must(db.Model(&rd.Session{}).Where("bot_id = 1").UpdateColumn("expires_at", time.Now().UTC().Add(-time.Hour)).Error)
+					must(bots.New(db).Cleanup(t.Context(), 1))
+				}
+			}
+			store, err := membershipstore.New(db)
+			must(err)
+			store.WithPanelDecision(repair.PanelAccepted)
+			members := &membership.Modules{Store: store, Recovery: &membershipstore.BotRecovery{Store: store, Cipher: recoveryCipher{}, Platforms: emptyPlatform{}}}
+			service.Modules = combinedModules{members, serviceSupport.New(db, recoveryCipher{}, testForum{}, service.Authorize)}
+			repairs := &Repairs{DB: db, Manager: mgr, Authorize: func(_ context.Context, actor uint, path, method string, exact bool) error {
+				if !exact || actor == 0 || !(method == "GET" && strings.HasSuffix(path, "/repair-items") || method == "POST" && strings.HasSuffix(path, "/waive-panel")) {
+					return c.ErrInvalid
+				}
+				return nil
+			}}
+			task, ctx := preview(t, service)
+			task, err = service.Confirm(ctx, task.ID, c.Confirmation{ActorID: 9, PreflightRef: task.PreflightRef, ExpectedVersion: task.Version})
+			must(err)
+			must(bots.New(db).RecordGenerationExit(ctx, 1, 3, 1))
+			task, err = service.Resume(ctx, task.ID, task.Version, 9)
+			if !errors.Is(err, app.ErrContinuationRequired) || task.State != d.Recovering {
+				t.Fatal("panel did not block recovery", err)
+			}
+			checkEvidence := func(state string) {
+				t.Helper()
+				var n int64
+				must(db.Model(&membershipstore.Evidence{}).Where("task_id = ? AND kind = ? AND reference = ? AND state = ?", task.ID, "delivery", fmt.Sprint(panel.ID), state).Count(&n).Error)
+				if int(n) != count {
+					t.Fatalf("%s evidence for %d of %d targets", state, n, count)
+				}
+			}
+			checkEvidence("unknown")
+			items, err := repairs.RepairItems(ctx, task.ID, 9)
+			must(err)
+			if len(items) != 1 || items[0].ID != panel.ID || items[0].Blocker != "" {
+				t.Fatal("expected one candidate", items)
+			}
+			in := c.RepairInput{ExpectedVersion: task.Version, DeliveryID: panel.ID, SnapshotRef: items[0].SnapshotRef, RequestKey: "op-1", Reason: "timeout", EvidenceRef: "case:1"}
+			waive := func(actor uint) error { return repairs.Repair(ctx, task.ID, actor, "waive-panel", in) }
+			if waive(0) == nil || waive(999) == nil {
+				t.Fatal("missing operator accepted")
+			}
+			must(db.Exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON authz_audit_logs BEGIN SELECT RAISE(ABORT,'test audit failure'); END`).Error)
+			if waive(9) == nil {
+				t.Fatal("failed audit accepted")
+			}
+			must(db.Exec(`DROP TRIGGER reject_audit`).Error)
+			if _, err := service.Resume(ctx, task.ID, task.Version, 9); !errors.Is(err, app.ErrContinuationRequired) {
+				t.Fatal("failed audit unblocked recovery", err)
+			}
+			must(waive(9))
+			must(waive(9))
+			var audits int64
+			must(db.Model(&auditlog.AuthzAuditLog{}).Where("action = ?", "waive_panel").Count(&audits).Error)
+			if audits != 1 {
+				t.Fatal("expected one audit", audits)
+			}
+			in.Reason = "other"
+			if !errors.Is(waive(9), c.ErrConflict) {
+				t.Fatal("request key accepted for changed intent")
+			}
+			originalCipher := panel.PayloadCipher
+			must(db.Model(&panel).UpdateColumn("payload_cipher", "unreadable").Error)
+			if _, err := service.Resume(ctx, task.ID, task.Version, 9); !errors.Is(err, app.ErrContinuationRequired) {
+				t.Fatal("decision accepted for changed payload", err)
+			}
+			must(db.Model(&rd.Delivery{}).Where("id = ?", panel.ID).UpdateColumn("payload_cipher", originalCipher).Error)
+			task, err = service.Resume(ctx, task.ID, task.Version, 9)
+			must(err)
+			if task.State != d.Completed {
+				t.Fatal("task not completed", task.State)
+			}
+			checkEvidence("resolved")
+			var after rd.Delivery
+			must(db.Take(&after, panel.ID).Error)
+			if after.Status != "unknown" || after.Attempts != 1 || after.PayloadCipher != originalCipher || after.MessageID != 0 || after.Claim != "" {
+				t.Fatal("original outcome changed")
+			}
+		})
+	}
+}
+
+func TestExpiredUnsentPanelRequiresTransactionalAudit(t *testing.T) {
+	db, service, _ := fixture(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.AutoMigrate(&admin.Admin{}, &auditlog.AuthzAuditLog{}))
+	must(db.Create(&admin.Admin{ID: 9, Username: "operator"}).Error)
+	mgr := runtimeapp.NewManager(bots.New(db), nil, "synthetic-recovery")
+	panel := displayDelivery(t, mgr)
+	panel.Operation, panel.Status, panel.Attempts = "edit", "pending", 0
+	must(db.Create(&rd.Session{BotID: panel.BotID, TelegramUserID: panel.TelegramUserID, ChatID: panel.ChatID, Version: 1,
+		PanelEpoch: panel.PanelEpoch, PanelRevision: panel.PanelRevision, ExpiresAt: time.Now().UTC().Add(-time.Hour)}).Error)
+	must(db.Create(&panel).Error)
+	attempted := panel
+	attempted.ID, attempted.Key, attempted.Attempts = 0, "update:13:0", 1
+	must(db.Create(&attempted).Error)
+	service.Modules = moduleProofs{remaining: 1}
+	task, ctx := preview(t, service)
+	task, err := service.Confirm(ctx, task.ID, c.Confirmation{ActorID: 9, PreflightRef: task.PreflightRef, ExpectedVersion: task.Version})
+	must(err)
+	must(bots.New(db).RecordGenerationExit(ctx, 1, 3, 1))
+	task, err = service.Resume(ctx, task.ID, task.Version, 9)
+	if !errors.Is(err, app.ErrContinuationRequired) || task.State != d.Recovering {
+		t.Fatal("expected recoverable task", err)
+	}
+	detail, err := service.Store.Get(ctx, task.ID)
+	must(err)
+	repairs := &Repairs{DB: db, Manager: mgr, Authorize: func(_ context.Context, actor uint, path, method string, exact bool) error {
+		if actor != 9 || !exact || method != "POST" || !strings.HasSuffix(path, "/resume") {
+			return c.ErrInvalid
+		}
+		return nil
+	}}
+	request := app.ModuleRequest{TaskID: task.ID, ActorID: 9, Snapshot: detail.Snapshot}
+	check := func(status string, count int64) {
+		t.Helper()
+		var actual, other rd.Delivery
+		var n int64
+		must(db.Take(&actual, panel.ID).Error)
+		must(db.Take(&other, attempted.ID).Error)
+		must(db.Model(&auditlog.AuthzAuditLog{}).Where("action = ?", "supersede_panel").Count(&n).Error)
+		if actual.Status != status || other.Status != "pending" || n != count {
+			t.Fatalf("statuses %s/%s audits %d", actual.Status, other.Status, n)
+		}
+	}
+	// A failure after inserting the audit must roll back the audit as well.
+	must(db.Exec(`CREATE TRIGGER reject_expiry BEFORE UPDATE OF status ON telegram_bot_deliveries BEGIN SELECT RAISE(ABORT,'test delivery failure'); END`).Error)
+	if repairs.SupersedeExpired(ctx, request) == nil {
+		t.Fatal("delivery update failure ignored")
+	}
+	check("pending", 0)
+	must(db.Exec(`DROP TRIGGER reject_expiry`).Error)
+	must(repairs.SupersedeExpired(ctx, request))
+	must(repairs.SupersedeExpired(ctx, request))
+	check("superseded", 1)
+}
+
+// A killed worker leaves leases behind and the fenced Bot never claims again.
+func TestAbandonedPanelsBecomeReviewable(t *testing.T) {
+	db, _, _ := fixture(t)
+	past, future := time.Now().UTC().Add(-time.Minute), time.Now().UTC().Add(time.Hour)
+	for i, row := range []rd.Delivery{
+		{BotID: 1, Purpose: "panel", Status: "processing", Claim: "dead", ClaimedUntil: &past, Attempts: 1},
+		{BotID: 2, Purpose: "panel", Status: "retry", Attempts: 1},
+		{BotID: 1, Purpose: "panel", Status: "processing", Claim: "live", ClaimedUntil: &future, Attempts: 1},
+		{BotID: 1, Purpose: "support_reply", Status: "processing", Claim: "dead", ClaimedUntil: &past, Attempts: 1},
+		{BotID: 3, Purpose: "panel", Status: "retry", Attempts: 1},
+		{BotID: 1, Purpose: "panel", Status: "pending"},
+	} {
+		row.ID, row.Key = uint(100+i), fmt.Sprintf("abandoned:%d", i)
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail := &c.Detail{Snapshot: d.Snapshot{Old: d.Endpoint{BotID: 1}, New: d.Endpoint{BotID: 2}}}
+	if err := repair.QuarantineAbandoned(db, detail); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"unknown", "unknown", "processing", "processing", "retry", "pending"} {
+		var row rd.Delivery
+		if err := db.Take(&row, 100+i).Error; err != nil {
+			t.Fatal(err)
+		}
+		if row.Status != want || (want == "unknown" && (row.Claim != "" || row.ClaimedUntil != nil)) {
+			t.Fatalf("delivery %d: want %s got %s", i, want, row.Status)
+		}
+	}
+}
+
+func TestZeroTargetsPreserveHistoricalScope(t *testing.T) {
+	db, service, _ := fixture(t)
+	ctx := context.Background()
+	if err := db.Where("bot_instance_id = 1").Delete(&groups.ModuleConfig{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&groups.Target{}).Where("bot_instance_id = 1").Update("bot_instance_id", 3).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := service.Backend.Snapshot(ctx, 1, 2)
+	if err != nil || len(snapshot.BotRoutes) != 0 || len(snapshot.BotHistory) != 1 || snapshot.BotHistory[0].RouteVersion != 3 || len(snapshot.Scope.TargetIDs) != 1 || snapshot.Scope.TargetIDs[0] != "10" || len(snapshot.Scope.ChatIDs) != 1 || snapshot.Scope.ChatIDs[0] != "-999" {
+		t.Fatal("historical scope lost", err)
+	}
+	if err := db.Delete(&groups.Target{}, 10).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Backend.Snapshot(ctx, 1, 2); !errors.Is(err, c.ErrConflict) {
+		t.Fatal("orphan route accepted", err)
+	}
+}
+
+func TestInventoryTargetLimit(t *testing.T) {
+	db, service, _ := fixture(t)
+	for id := uint(12); id <= 110; id++ {
+		if err := db.Create(&groups.Target{ID: id, BotInstanceID: 1, TelegramChatID: -int64(id), OccupancySlot: fmt.Sprintf("chat:-%d", id), Version: 1, RouteVersion: 1, Purpose: "membership"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if id == 109 {
+			preview(t, service)
+		}
+	}
+	if _, err := service.Backend.Snapshot(context.Background(), 1, 2); !errors.Is(err, c.ErrInvalid) {
+		t.Fatal("101st target accepted", err)
+	}
 }
 
 // TestFirstConfirmationRequiresExecution proves missing assembly cannot acquire any fence.
@@ -236,6 +744,36 @@ func TestSingleConnectionCrashReplayAndProof(t *testing.T) {
 	var slots int64
 	if err := db.Model(&d.ScopeSlot{}).Where("task_id = ?", task.ID).Count(&slots).Error; err != nil || slots != 9 {
 		t.Fatal("scope lost", slots, err)
+	}
+}
+
+// TestSupportOnlyDutySurvivesReplacement completes a real switch: the new bot must
+// not start selling, and the retired one keeps no active module.
+func TestSupportOnlyDutySurvivesReplacement(t *testing.T) {
+	db, service, _ := fixture(t)
+	if err := db.Create(&groups.ModuleConfig{BotInstanceID: 1, Partition: "shop", Version: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, ctx := preview(t, service)
+	task, err := service.Confirm(ctx, task.ID, c.Confirmation{ActorID: 9, PreflightRef: task.PreflightRef, ExpectedVersion: task.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bots.New(db).RecordGenerationExit(ctx, 1, 3, 1); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.Resume(ctx, task.ID, task.Version, 9)
+	if err != nil || result.State != d.Completed {
+		t.Fatal(result, err)
+	}
+	var moved []groups.ModuleConfig
+	if err := db.Where("bot_instance_id = ?", 2).Find(&moved).Error; err != nil || len(moved) != 2 {
+		t.Fatal(moved, err)
+	}
+	for _, row := range moved {
+		if row.Partition == "shop" && (row.Enabled || row.TargetID != 0 || row.Version != 1) {
+			t.Fatalf("duty changed: %+v", row)
+		}
 	}
 }
 

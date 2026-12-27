@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRecoveryBotRoutes } from './useRecoveryBotRoutes'
+import { useRecoveryRepairs } from './useRecoveryRepairs'
 import { useAdminAuthStore } from '@/stores/auth'
 import { useTelegramBotOptions } from './useTelegramBotOptions'
 import { telegramGroupsAPI, type TelegramGroup } from '@/api/telegramGroups'
@@ -89,6 +90,7 @@ function useRecoveryReader(can: Permission, message: ErrorMessage) {
     try {
       const response = await api.get(id)
       if (generation !== detailGeneration || !can('GET', `/tasks/${id}`)) return
+      if (response.data.data?.task?.id !== id) { detailError.value = message(undefined); return }
       detail.value = response.data.data; void loadSteps()
     } catch (cause) { if (generation === detailGeneration) detailError.value = message(cause) }
     finally { if (generation === detailGeneration) detailLoading.value = false }
@@ -222,11 +224,16 @@ function useRecoveryExecution(reader: RecoveryReader, can: Permission, message: 
   const executionPending = ref<{ task: RecoveryTask; action: ExecutionAction; snapshot: RecoveryDetail['snapshot'] }>()
   const executing = ref(false), executionError = ref(''), executionAcknowledged = ref(false), executionSuccess = ref('')
   const refreshingProgress = ref(false)
+  const repairs = useRecoveryRepairs(
+    () => reader.detailOpen.value ? reader.detail.value?.task : undefined,
+    () => reader.detailLoading.value || !!reader.detailError.value || refreshingProgress.value || executing.value || !!executionPending.value,
+    refreshProgress,
+  )
   let epoch = 0
   /** Fail closed for absent capability, unsupported scope or stale detail. @param action Intended mutation. @returns Allowed state. */
   function canExecute(action: ExecutionAction) {
     const current = reader.detail.value, task = current?.task
-    if (!current || !task || current.execution_available !== true || reader.detailLoading.value || reader.detailError.value) return false
+    if (!current || !task || current.execution_available !== true || reader.detailLoading.value || reader.detailError.value || repairs.pending.value || repairs.writeError.value) return false
     const oldBot = current.snapshot.old.bot_id, newBot = current.snapshot.new.bot_id
     const supported = task.kind === 'group_replace' ? oldBot === newBot
       : task.kind === 'bot_replace' && validRecoveryBotID(oldBot) && validRecoveryBotID(newBot) && oldBot !== newBot
@@ -247,7 +254,7 @@ function useRecoveryExecution(reader: RecoveryReader, can: Permission, message: 
   /** Refresh persisted progress once, without polling or touching draft inputs. @returns Completion promise. */
   async function refreshProgress() {
     const id = reader.detail.value?.task.id, account = epoch
-    if (!id || refreshingProgress.value || executing.value) return
+    if (!id || refreshingProgress.value || executing.value || repairs.pending.value) return
     refreshingProgress.value = true
     try { await reader.show(id); if (account === epoch) await reader.load() }
     finally { if (account === epoch) refreshingProgress.value = false }
@@ -281,7 +288,7 @@ function useRecoveryExecution(reader: RecoveryReader, can: Permission, message: 
     epoch++; executionPending.value = undefined; executing.value = false; executionError.value = ''; executionAcknowledged.value = false
     executionSuccess.value = ''; refreshingProgress.value = false
   }
-  return { executionPending, executing, executionError, executionAcknowledged, executionSuccess, refreshingProgress, canExecute, askExecute, execute, refreshProgress, clear }
+  return { repairs, executionPending, executing, executionError, executionAcknowledged, executionSuccess, refreshingProgress, canExecute, askExecute, execute, refreshProgress, clear }
 }
 
 /** Coordinate task reads, drafts and separately confirmed mutations with account isolation. @returns UI state and actions. */

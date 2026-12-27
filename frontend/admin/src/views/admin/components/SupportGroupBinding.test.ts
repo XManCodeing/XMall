@@ -126,6 +126,33 @@ describe('support reception row switch', () => {
     expect(state.binding.target_id).toBe(7)
     expect(mocks.modules).toHaveBeenLastCalledWith(2)
   })
+  it('switches the storefront duty only after confirmation and restores it on rejection', async () => {
+    const response = (enabled: boolean, version: number) => {
+      const value = modules()
+      value.data.data.items.push({ partition: 'shop', bot_instance_id: 1, version, target_id: 0, configured_enabled: enabled, effective_enabled: enabled })
+      return value
+    }
+    mocks.modules.mockResolvedValue(response(true, 0))
+    const { state } = mount(); await flush()
+    expect(state.supportOnly).toBe(false)
+    // Explanations live in tooltips so they never stretch the table row.
+    const hints = () => [...root.querySelectorAll('[data-slot="tooltip-trigger"]')].map(item => item.getAttribute('aria-label')).join()
+    expect(hints()).toContain('咨询会转到本群'); expect(hints()).toContain('同时卖商品和接待咨询')
+    expect(root.textContent).not.toContain('咨询会转到本群')
+    root.querySelectorAll<HTMLButtonElement>('[role="switch"]')[1]!.click(); await flush()
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('设为仅客服机器人')
+    expect(mocks.saveModule).not.toHaveBeenCalled()
+    mocks.saveModule.mockRejectedValueOnce({ response: { status: 400, data: { error_class: 'capability_unavailable' } } })
+    await state.persistDuty(); await flush()
+    expect(state.supportOnly).toBe(false)
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('没有启用中的会员群')
+    mocks.saveModule.mockResolvedValue(response(false, 1))
+    await state.persistDuty(); await flush()
+    expect(mocks.saveModule).toHaveBeenLastCalledWith(1, { partition: 'shop', expected_version: 0, enabled: false, target_id: 0 })
+    expect(state.supportOnly).toBe(true); expect(state.dutyConfirmation).toBe(false)
+    expect(hints()).toContain('只接待咨询，不显示商品菜单')
+    expect(state.binding.version).toBe(3); expect(mocks.saved).toHaveBeenCalledOnce()
+  })
   it('reloads other rows after a successful binding change', async () => {
     const { state, props } = mount(); await flush()
     mocks.modules.mockResolvedValue(modules(8, true, 4))
