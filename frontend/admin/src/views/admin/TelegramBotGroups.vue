@@ -89,16 +89,7 @@ onMounted(() => { void load(); void refresh() })
           <TableCell class="px-6 py-4"><p class="font-medium">{{ item.name }}</p><p class="text-xs text-muted-foreground">{{ targetLabel(item) }}</p></TableCell>
           <TableCell class="px-6 py-4">{{ label(item.purpose) }}</TableCell><TableCell class="px-6 py-4">{{ item.bot_instance_id }}</TableCell><TableCell class="px-6 py-4 font-mono">{{ item.telegram_chat_id }}</TableCell>
           <TableCell class="px-6 py-4">
-            <Switch
-              class="align-middle focus-visible:border-transparent focus-visible:ring-0 focus-visible:scale-110"
-              :model-value="item.enabled" :disabled="bindingBusy || !canToggleGroup(item)"
-              :aria-label="`${t('telegramBot.groups.enabled')} · ${item.name}`" :aria-busy="togglingID === item.id"
-              @update:model-value="enabled => toggleGroup(item, enabled)"
-            >
-              <template #thumb>
-                <LoaderCircle v-if="togglingID === item.id" class="size-4 animate-spin text-foreground" :class="{ 'dark:text-background': !item.enabled }" aria-hidden="true" />
-              </template>
-            </Switch>
+            <Badge :variant="membershipStatusVariant(item.enabled ? 'active' : 'inactive')">{{ yesNo(item.enabled) }}</Badge>
           </TableCell>
           <TableCell class="px-6 py-4">
             <SupportGroupBinding v-if="item.purpose === 'support'" :group="item" :now="now" :revision="bindingRevision" :disabled="bindingBusy || saving || loading" @busy="bindingBusy = $event" @saved="bindingRevision++" />
@@ -106,13 +97,17 @@ onMounted(() => { void load(); void refresh() })
           </TableCell>
           <TableCell class="px-6 py-4"><Badge :variant="membershipStatusVariant(groupState(item, now))">{{ label(groupState(item, now)) }}</Badge><p v-if="item.observation.error_class" class="text-xs text-destructive">{{ label(item.observation.error_class) }}</p></TableCell>
           <TableCell class="px-6 py-4">{{ date(item.observation.last_success_at) }}</TableCell>
-          <TableCell class="px-6 py-4 text-right"><div data-guide="groups-actions" class="flex flex-wrap items-center justify-end gap-2">
+          <TableCell class="min-w-[240px] px-6 py-4 text-right"><div data-guide="groups-actions" class="flex flex-wrap items-center justify-end gap-2">
             <Button
-              v-if="!item.enabled && can('PATCH', `/${item.id}`)"
-              type="button" size="sm" variant="outline" class="focus-visible:ring-0 focus-visible:bg-accent"
+              v-if="can('PATCH', `/${item.id}`)"
+              type="button" size="sm" :variant="item.enabled ? 'destructive' : 'outline'" class="relative focus-visible:ring-0 focus-visible:underline"
               :disabled="bindingBusy || !canToggleGroup(item)" :aria-busy="togglingID === item.id"
-              :aria-label="`${t('tableAction.enable')} · ${item.name}`" @click="toggleGroup(item, true)"
-            >{{ t('tableAction.enable') }}</Button>
+              :aria-label="`${t(item.enabled ? 'telegramBot.instances.stop' : 'telegramBot.instances.start')} · ${item.name}`"
+              @click="toggleGroup(item, !item.enabled)"
+            >
+              <LoaderCircle v-if="togglingID === item.id" class="absolute animate-spin" aria-hidden="true" />
+              <span :class="{ invisible: togglingID === item.id }">{{ t(item.enabled ? 'telegramBot.instances.stop' : 'telegramBot.instances.start') }}</span>
+            </Button>
             <Button v-if="canPolicy(item)" size="sm" variant="outline" :disabled="saving || loading || bindingBusy" :title="t('telegramSupportSettings.dialogTitle')" :aria-label="t('telegramSupportSettings.dialogTitle')" @click="openPolicy(item)">{{ t('telegramSupportSettings.settingsEntry') }}</Button>
             <Button v-if="can('GET', `/${item.id}`)" size="sm" variant="outline" :disabled="togglingID === item.id" @click="showDetail(item.id)" :title="t('telegramBot.groups.detail')" :aria-label="t('telegramBot.groups.detail')">{{ t('tableAction.detail') }}</Button>
             <Button v-if="can('PATCH', `/${item.id}`)" size="sm" variant="outline" :disabled="saving || loading || bindingBusy" @click="openEditor(item)" :title="t('telegramBot.groups.edit')" :aria-label="t('telegramBot.groups.edit')">{{ t('admin.common.edit') }}</Button>

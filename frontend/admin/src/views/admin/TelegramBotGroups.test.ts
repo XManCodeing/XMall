@@ -69,7 +69,8 @@ describe('Telegram group product-table styling', () => {
     expect(root.querySelectorAll('thead th')).toHaveLength(9)
     const receptionSwitches = () => [...root!.querySelectorAll('tbody td:nth-child(6) [role="switch"]')]
     expect(receptionSwitches()).toHaveLength(2)
-    expect(root.querySelectorAll('tbody td:nth-child(5) [role="switch"]')).toHaveLength(3)
+    expect(root.querySelectorAll('[data-guide="groups-actions"] button:first-child[aria-label^="telegramBot.instances.stop · "]')).toHaveLength(3)
+    expect(root.querySelector('tbody td:nth-child(5) [role="switch"]')).toBeNull()
     const policyButtons = [...root.querySelectorAll<HTMLButtonElement>('button')].filter(button => button.textContent === 'telegramSupportSettings.settingsEntry')
     expect(policyButtons).toHaveLength(2)
     policyButtons[0]!.click(); await flush()
@@ -88,7 +89,7 @@ describe('Telegram group product-table styling', () => {
     state.bindingRevision++; await flush()
     expect(receptionSwitches().map(control => control.getAttribute('aria-checked'))).toEqual(['false', 'true'])
   })
-  it('saves the enabled column directly, keeping the switch controlled until PATCH completes', async () => {
+  it('keeps the enabled badge read-only and changes the first row action only after PATCH succeeds', async () => {
     const channel = { id: 5, name: 'Members', target_kind: 'channel', purpose: 'membership', bot_instance_id: 2,
       telegram_chat_id: '-1001234567890', enabled: false, version: 4, route_version: 3, checking: false,
       observation: { state: 'unknown', chat_type: 'channel', channel_visibility: 'private', error_class: '' } }
@@ -99,55 +100,66 @@ describe('Telegram group product-table styling', () => {
     app = createApp(Groups)
     app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: {} }))
     app.mount(root); await flush()
-    const toggle = root.querySelector<HTMLButtonElement>('tbody td:nth-child(5) [role="switch"]')!
-    expect(toggle.getAttribute('aria-label')).toBe('telegramBot.groups.enabled · Members')
-    toggle.focus(); expect(document.activeElement).toBe(toggle)
-    expect(toggle.classList.contains('focus-visible:ring-[3px]')).toBe(false)
-    expect(toggle.classList.contains('focus-visible:border-ring')).toBe(false)
-    toggle.click(); toggle.click(); await flush()
-    expect(toggle.disabled).toBe(true)
-    expect(toggle.getAttribute('aria-busy')).toBe('true')
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    const status = root.querySelector('tbody td:nth-child(5)')!
+    const action = root.querySelector<HTMLButtonElement>('[data-guide="groups-actions"] button:first-child')!
+    expect(status.querySelector('button, [role="switch"]')).toBeNull()
+    expect(status.textContent).toBe('telegramBot.groups.no')
+    expect(action.textContent).toBe('telegramBot.instances.start')
+    expect(action.getAttribute('aria-label')).toBe('telegramBot.instances.start · Members')
+    expect(action.classList.contains('border-input')).toBe(true)
+    action.focus(); expect(document.activeElement).toBe(action)
+    expect(action.classList.contains('focus-visible:ring-1')).toBe(false)
+    action.click(); action.click(); await flush()
+    expect(action.disabled).toBe(true)
+    expect(action.getAttribute('aria-busy')).toBe('true')
+    expect(action.querySelector('.animate-spin')).not.toBeNull()
+    expect(status.textContent).toBe('telegramBot.groups.no')
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(mocks.patch).toHaveBeenCalledExactlyOnceWith(5, { name: channel.name, purpose: channel.purpose,
       bot_instance_id: 2, telegram_chat_id: channel.telegram_chat_id, enabled: true, expected_version: 4, expected_route_version: 3 })
     finish({ data: { data: { ...channel, enabled: true, version: 5 } } }); await flush()
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect(toggle.disabled).toBe(false)
+    expect(status.textContent).toBe('telegramBot.groups.yes')
+    expect(action.disabled).toBe(false)
+    expect(action.querySelector('.animate-spin')).toBeNull()
+    expect(action.textContent).toBe('telegramBot.instances.stop')
+    expect(action.getAttribute('aria-label')).toBe('telegramBot.instances.stop · Members')
+    expect(action.classList.contains('bg-destructive')).toBe(true)
     mocks.patch.mockResolvedValueOnce({ data: { data: { ...channel, enabled: false, version: 6 } } })
-    toggle.click(); await flush()
+    action.click(); await flush()
     expect(mocks.patch).toHaveBeenLastCalledWith(5, expect.objectContaining({ enabled: false, expected_version: 5 }))
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(status.textContent).toBe('telegramBot.groups.no')
+    expect(action.textContent).toBe('telegramBot.instances.start')
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(mocks.modules).not.toHaveBeenCalled()
   })
-  it.each(['group', 'channel'])('enables a %s from row actions and shares the switch request state', async target_kind => {
+  it.each(['group', 'channel'])('keeps the correct %s action after rejected starts and failed stops', async target_kind => {
     const item = { id: 8, name: 'Members', target_kind, purpose: 'membership', bot_instance_id: 2,
       telegram_chat_id: '-100123', enabled: false, version: 4, route_version: 3, checking: false,
-      observation: { state: 'unknown', error_class: '' } }
+      observation: { state: 'unknown', error_class: '' }, missing_capabilities: ['can_invite_users'] }
     mocks.list.mockResolvedValue({ data: { data: { items: [item], total: 1, page: 1 } } })
-    let finish!: (value: unknown) => void
-    mocks.patch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     root = document.createElement('div'); document.body.append(root)
     app = createApp(Groups)
     app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: {} }))
     app.mount(root); await flush()
-    const button = () => root!.querySelector<HTMLButtonElement>('td:last-child button[aria-label="tableAction.enable · Members"]')
-    const toggle = root.querySelector<HTMLButtonElement>('tbody td:nth-child(5) [role="switch"]')!
-    button()!.click(); toggle.click(); await flush()
+    const action = root.querySelector<HTMLButtonElement>('[data-guide="groups-actions"] button:first-child')!
+    const status = root.querySelector('tbody td:nth-child(5)')!
+    mocks.patch.mockResolvedValueOnce({ data: { data: { ...item, enabled: false, enable_rejected: true, version: 5 } } })
+    action.click(); await flush()
     expect(mocks.patch).toHaveBeenCalledExactlyOnceWith(8, expect.objectContaining({ enabled: true, expected_version: 4, expected_route_version: 3 }))
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(button()!.disabled).toBe(true)
-    expect(button()!.getAttribute('aria-busy')).toBe('true')
-    expect(toggle.disabled).toBe(true)
-    finish({ data: { data: { ...item, enabled: false, enable_rejected: true, version: 5 } } }); await flush()
-    expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(button()!.disabled).toBe(false)
+    expect(action.textContent).toBe('telegramBot.instances.start')
+    expect(status.textContent).toBe('telegramBot.groups.no')
+    expect(action.disabled).toBe(false)
     mocks.patch.mockResolvedValueOnce({ data: { data: { ...item, enabled: true, version: 6 } } })
-    button()!.click(); await flush()
+    action.click(); await flush()
     expect(mocks.patch).toHaveBeenLastCalledWith(8, expect.objectContaining({ enabled: true, expected_version: 5 }))
-    expect(button()).toBeNull()
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(action.textContent).toBe('telegramBot.instances.stop')
+    mocks.patch.mockRejectedValueOnce({ __notified: true, response: { status: 500 } })
+    action.click(); await flush()
+    expect(mocks.patch).toHaveBeenLastCalledWith(8, expect.objectContaining({ enabled: false, expected_version: 6, expected_route_version: 3 }))
+    expect(action.disabled).toBe(false)
+    expect(action.textContent).toBe('telegramBot.instances.stop')
+    expect(status.textContent).toBe('telegramBot.groups.yes')
+    expect(mocks.list).toHaveBeenCalledTimes(1)
   })
   it('omits the new-group name field while preserving existing editable names', async () => {
     mocks.list.mockResolvedValue({ data: { data: { items: [], total: 0, page: 1 } } })
@@ -223,7 +235,7 @@ describe('Telegram group product-table styling', () => {
       expect(action.classList.contains('h-8')).toBe(true)
     }
     const [enable, detail, , check] = actions
-    expect(enable!.textContent).toBe('tableAction.enable')
+    expect(enable!.textContent).toBe('telegramBot.instances.start')
     expect(enable!.disabled).toBe(true)
     enable!.click(); expect(mocks.patch).not.toHaveBeenCalled()
     expect(check!.disabled).toBe(true)
@@ -244,6 +256,7 @@ describe('Telegram group product-table styling', () => {
     mocks.denied = ['GET:/admin/telegram-bot/groups/1', 'PATCH:/admin/telegram-bot/groups/1', 'POST:/admin/telegram-bot/groups/1/check']
     state.items = [{ ...row, name: 'Updated' }]; await flush()
     expect(table.querySelectorAll('td:last-child button')).toHaveLength(0)
-    expect(table.querySelector<HTMLButtonElement>('td:nth-child(5) [role="switch"]')!.disabled).toBe(true)
+    expect(table.querySelector('td:nth-child(5)')?.textContent).toBe('telegramBot.groups.no')
+    expect(table.querySelector('td:nth-child(5) [role="switch"]')).toBeNull()
   })
 })
