@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, h, KeepAlive, nextTick, ref, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import Groups from './TelegramBotGroups.vue'
 
@@ -31,9 +31,51 @@ function expectProductTable(table: HTMLTableElement) {
   for (const cell of table.querySelectorAll('tbody td')) expect(cell.className).toContain('px-6 py-4')
   expect(table.querySelector('tbody tr')?.classList.contains('hover:bg-muted/30')).toBe(true)
 }
-afterEach(() => { app?.unmount(); root?.remove(); mocks.denied = []; vi.clearAllMocks() })
+afterEach(() => { app?.unmount(); root?.remove(); mocks.denied = []; vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks() })
 
 describe('Telegram group product-table styling', () => {
+  it('follows backend checks past the original five-minute TTL and resumes a visible, cached page', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const start = Date.now()
+    const visible = ref(true)
+    mocks.list.mockImplementation(async () => {
+      const checked = start + Math.floor((Date.now() - start) / 120000) * 120000
+      const group = { id: 7, name: 'Support', purpose: 'support', bot_instance_id: 1, enabled: true, version: 1, route_version: 1,
+        fresh: true, fresh_until: new Date(checked + 300000).toISOString(), checking: false, missing_capabilities: [],
+        observation: { state: 'ready', route_version: 1, error_class: '', last_success_at: new Date(checked).toISOString() } }
+      return { data: { data: { items: [group], total: 1, page: 1 } } }
+    })
+    mocks.modules.mockResolvedValue({ data: { data: { items: [{ partition: 'support', bot_instance_id: 1, version: 1, target_id: 7, configured_enabled: true, effective_enabled: true }] } } })
+    root = document.createElement('div'); document.body.append(root)
+    app = createApp({ render: () => h(KeepAlive, null, () => visible.value ? h(Groups) : null) })
+    app.use(createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: {} }))
+    app.mount(root); await flush()
+    const status = () => root!.querySelector('tbody td:nth-child(7)')?.textContent
+    const lastSuccess = () => root!.querySelector('tbody td:nth-child(8)')?.textContent
+    const first = lastSuccess()
+    expect(status()).toBe('ready')
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(301000)
+    expect(status()).toBe('ready'); expect(lastSuccess()).not.toBe(first)
+    expect(mocks.modules).toHaveBeenCalledTimes(1)
+    expect(mocks.check).not.toHaveBeenCalled()
+    // Foreground searches must still reload saved module settings for the same target.
+    const search = [...root.querySelectorAll('button')].find(button => button.textContent === 'admin.common.search')!
+    search.click(); await flush()
+    expect(mocks.modules).toHaveBeenCalledTimes(2)
+    const calls = mocks.list.mock.calls.length
+    hidden.mockReturnValue(true); document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(360000)
+    expect(mocks.list).toHaveBeenCalledTimes(calls)
+    hidden.mockReturnValue(false); document.dispatchEvent(new Event('visibilitychange')); await flush()
+    expect(mocks.list).toHaveBeenCalledTimes(calls + 1); expect(status()).toBe('ready')
+    visible.value = false; await flush()
+    document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(360000)
+    expect(mocks.list).toHaveBeenCalledTimes(calls + 1)
+    visible.value = true; await flush()
+    expect(mocks.list).toHaveBeenCalledTimes(calls + 2); expect(status()).toBe('ready')
+  })
   it('shows only group management without duplicated membership panels or polling', async () => {
     mocks.list.mockResolvedValue({ data: { data: { items: [], total: 0, page: 1 } } })
     root = document.createElement('div'); document.body.append(root)

@@ -39,10 +39,8 @@ function openPolicy(group: TelegramGroup) {
   const bot = instances.value.find(item => item.id === group.bot_instance_id)
   policyBot.value = { id: group.bot_instance_id, label: bot?.username ? `@${bot.username.replace(/^@/, '')}` : `${t('telegramBot.groups.instance')} ${group.bot_instance_id}` }
 }
-const bindingBusy = ref(false)
-const bindingRevision = ref(0)
 const { can, canList, items, page, pageSize, total, botFilter, purposeFilter, loading, error, load, validFilter, search, resetFilters,
-  detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
+  bindingBusy, bindingRevision, detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
   saving, checkingID, togglingID, canToggleGroup, toggleGroup, now, enableChecking, enableNotice, toggleEnabled, valid, openEditor, reloadEditor, save, check } = useTelegramGroups()
 const { instances, refresh, refreshError: instanceError, loading: instancesLoading, canList: canListInstances } = useTelegramBotInstances()
 const label = (value: string) => te(`telegramBot.groups.values.${value}`) ? t(`telegramBot.groups.values.${value}`) : value || '—'

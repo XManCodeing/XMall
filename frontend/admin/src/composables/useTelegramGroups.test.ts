@@ -27,7 +27,80 @@ beforeEach(() => {
     { bot_instance_id: 2, partition: 'membership', version: 11, enabled: false, configured_enabled: false, effective_enabled: false, target_id: 1 },
   ] } } })
 })
-afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); vi.useRealTimers() })
+afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); vi.useRealTimers(); vi.restoreAllMocks() })
+describe('group capability snapshots', () => {
+  it('keeps the last snapshot on a silent failure, but expires it until a real observation arrives', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const m = model()
+    m.botFilter.value = '2'; m.purposeFilter.value = 'membership'; m.pageSize.value = 10
+    const result = (row: GroupDetail) => ({ data: { data: { items: [row], total: 24, page: 2 } } })
+    mocks.list.mockResolvedValueOnce(result({ ...item, fresh_until: new Date(now + 40000).toISOString() }))
+    await m.load(2)
+    mocks.list.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(40000)
+    expect(mocks.list).toHaveBeenLastCalledWith({ page: 2, page_size: 10, bot_instance_id: 2, purpose: 'membership' }, { silent: true })
+    expect(groupState(m.items.value[0]!, m.now.value)).toBe('stale')
+    expect(m.error.value).toBe(''); expect(m.loading.value).toBe(false); expect(m.total.value).toBe(24)
+    mocks.list.mockResolvedValueOnce(result({ ...item, checking: true }))
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(groupState(m.items.value[0]!, m.now.value)).toBe('checking')
+    mocks.list.mockResolvedValueOnce(result(item))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(groupState(m.items.value[0]!, m.now.value)).toBe('ready')
+    expect(mocks.check).not.toHaveBeenCalled()
+  })
+  it('does not overlap silent reads, undo a PATCH or apply a late response to a different filter', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const m = model(); await m.load()
+    let finish!: (value: unknown) => void
+    const delay = () => new Promise(resolve => { finish = resolve })
+    const oldPage = { data: { data: { items: [item], total: 1, page: 1 } } }
+    mocks.list.mockImplementationOnce(delay)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mocks.list).toHaveBeenCalledTimes(2); expect(m.loading.value).toBe(false)
+    mocks.patch.mockResolvedValueOnce({ data: { data: { ...item, enabled: true, version: 5 } } })
+    await m.toggleGroup(m.items.value[0]!, true)
+    finish(oldPage); await vi.advanceTimersByTimeAsync(0)
+    expect(m.items.value[0]).toMatchObject({ enabled: true, version: 5 })
+    mocks.list.mockImplementationOnce(delay)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(mocks.list).toHaveBeenCalledTimes(3)
+    m.purposeFilter.value = 'support'
+    finish(oldPage); await vi.advanceTimersByTimeAsync(60000)
+    expect(m.items.value).toEqual([]); expect(mocks.list).toHaveBeenCalledTimes(3)
+  })
+  it('suspends silent reads during a support save and stops them after permission loss or disposal', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const m = model(); await m.load()
+    m.bindingBusy.value = true
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+    m.bindingBusy.value = false
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    mocks.denied = ['GET:/admin/telegram-bot/groups']
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    scopes[0]!.stop(); mocks.denied = []
+    document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(60000)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+  it('refreshes the open detail without replacing an editor draft or reopening a closed dialog', async () => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const m = model(); await m.load(); await m.showDetail(1)
+    const updated = { ...item, version: 5, observation: { ...item.observation, state: 'missing_permissions' } }
+    mocks.get.mockResolvedValueOnce({ data: { data: updated } })
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(mocks.get).toHaveBeenLastCalledWith(1, { silent: true })
+    expect(m.detail.value?.observation.state).toBe('missing_permissions')
+    expect(m.detailLoading.value).toBe(false)
+    m.detailOpen.value = false; m.openEditor(item); m.form.value.name = 'Draft'
+    mocks.list.mockResolvedValue({ data: { data: { items: [updated], total: 1, page: 1 } } })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(m.form.value).toMatchObject({ name: 'Draft', expected_version: 4 })
+    expect(m.detailOpen.value).toBe(false); expect(mocks.get).toHaveBeenCalledTimes(2)
+  })
+})
 describe('group CAS and capability UI', () => {
   it('keeps inline enable off on rejection and uses the returned version on retry', async () => {
     const m = model(); await m.load()

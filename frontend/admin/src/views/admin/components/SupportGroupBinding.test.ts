@@ -117,6 +117,16 @@ describe('support reception row switch', () => {
     mocks.denied = ['GET:/admin/telegram-bot/instances/1/modules']
     mount(); await flush(); expect(mocks.modules).not.toHaveBeenCalled()
   })
+  it('keeps a pending confirmation when a newer capability snapshot arrives for the same route', async () => {
+    const { state, props } = mount(); await flush()
+    state.toggle(false); await flush()
+    props.group = { ...props.group, fresh_until: new Date(now + 300000).toISOString(),
+      observation: { ...props.group.observation, sequence: 2 } }
+    await flush()
+    expect(state.confirmation).toBe(true)
+    expect(mocks.modules).toHaveBeenCalledTimes(1)
+    expect(mocks.saveModule).not.toHaveBeenCalled()
+  })
   it('ignores delayed data after switching Bot scope', async () => {
     let resolve!: (value: unknown) => void
     mocks.modules.mockImplementationOnce(() => new Promise(accept => { resolve = accept }))

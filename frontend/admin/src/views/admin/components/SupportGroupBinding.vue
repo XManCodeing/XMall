@@ -47,7 +47,10 @@ async function reload() {
   dutyConfirmation.value = false
   await select(String(props.group.bot_instance_id))
 }
-watch(() => [props.group, props.revision], () => { void reload() }, { immediate: true })
+// A newer capability observation is not a different binding. Do not close the
+// confirmation or reload every Bot's modules on each background list read.
+watch([() => props.group.id, () => props.group.bot_instance_id, () => props.group.route_version,
+  () => props.group.version, () => props.revision], () => { void reload() }, { immediate: true })
 
 /** Persist only support intent, restoring the saved switch on failure.
  * @param enabled Desired reception state. @returns Completion promise.

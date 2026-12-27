@@ -96,8 +96,8 @@ function groupCreationInput(input: GroupInput): Omit<GroupInput, 'name'> {
 }
 export const telegramGroupsAPI = {
   /** Read a handler-shaped group page. @param params Offset and optional route filters. @returns Nested page envelope. */
-  list: (params: { page: number; page_size: number; bot_instance_id?: number | string; purpose?: string }): Promise<{ data: Omit<ApiResponse<TelegramGroupPage>, 'pagination'> }> => api.get(`${base}/groups`, { params }),
-  get: (id: number) => api.get(`${base}/groups/${id}`),
+  list: (params: { page: number; page_size: number; bot_instance_id?: number | string; purpose?: string }, options?: { silent?: boolean }): Promise<{ data: Omit<ApiResponse<TelegramGroupPage>, 'pagination'> }> => api.get(`${base}/groups`, { params, ...options }),
+  get: (id: number, options?: { silent?: boolean }) => api.get(`${base}/groups/${id}`, options),
   create: (input: GroupInput) => api.post(`${base}/groups`, groupCreationInput(input), { timeoutMs: 30000 }),
   patch: (id: number, input: GroupInput) => api.patch(`${base}/groups/${id}`, input, { timeoutMs: 30000 }),
   /** Probe a draft in its existing write scope without persisting it. @returns Current group capabilities. */

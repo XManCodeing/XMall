@@ -45,6 +45,8 @@ export function groupInput(item?: TelegramGroup): GroupInput {
   }
 }
 export function useTelegramGroups() {
+  const bindingBusy = ref(false)
+  const bindingRevision = ref(0)
   const { t } = useI18n()
   const auth = useAdminAuthStore()
   const can = (method: string, suffix = '') => auth.hasPermission(`${method}:/admin/telegram-bot/groups${suffix}`)
@@ -79,14 +81,37 @@ export function useTelegramGroups() {
   let editorRequest = 0
   let disposed = false
   let timer: ReturnType<typeof setInterval> | undefined
-  /** Refresh freshness labels only while their cached page is active. @returns Nothing. */
+  let nextRefreshAt = 0
+  let refreshRevision = 0
+  let refreshing = false
+  const hidden = () => typeof document !== 'undefined' && document.hidden
+
+  function scheduleRefresh() {
+    const checking = items.value.some(row => row.checking) || (detailOpen.value && detail.value?.checking)
+    nextRefreshAt = Date.now() + (checking ? 5000 : 30000)
+  }
+  function tick() {
+    if (hidden()) return
+    now.value = Date.now()
+    if (now.value >= nextRefreshAt && !refreshing && items.value.length) void refreshSnapshots()
+  }
+  function resume() {
+    // A pre-suspension request may have been queued for longer than the observation TTL.
+    ++refreshRevision
+    nextRefreshAt = 0
+    tick()
+  }
   function startClock() {
     if (timer !== undefined) return
-    now.value = Date.now()
-    timer = setInterval(() => { now.value = Date.now() }, 1000)
+    timer = setInterval(tick, 1000)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', resume)
+    resume()
   }
-  /** Pause the clock without resetting the group editor draft. @returns Nothing. */
-  function stopClock() { if (timer !== undefined) clearInterval(timer); timer = undefined }
+  function stopClock() {
+    if (timer !== undefined) clearInterval(timer)
+    timer = undefined
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', resume)
+  }
   startClock()
   if (getCurrentInstance()) { onActivated(startClock); onDeactivated(stopClock) }
   onScopeDispose(() => { disposed = true; ++listRequest; ++detailRequest; ++editorRequest; stopClock() })
@@ -113,6 +138,36 @@ export function useTelegramGroups() {
     ++listRequest; items.value = []; total.value = 0; error.value = ''; loading.value = false; page.value = 1
   }
   watch([botFilter, purposeFilter, canList], clearList, { flush: 'sync' })
+  function listParams(nextPage: number) {
+    return { page: nextPage, page_size: pageSize.value,
+      bot_instance_id: botFilter.value ? Number(botFilter.value) : undefined,
+      purpose: purposeFilter.value === 'all' ? undefined : purposeFilter.value }
+  }
+  // Invalidate even a completed inline write, which replaces just one row without calling load().
+  watch([saving, checkingID, bindingBusy], () => { ++refreshRevision }, { flush: 'sync' })
+  async function refreshSnapshots() {
+    if (loading.value || saving.value || checkingID.value !== null || bindingBusy.value || !can('GET') || !validFilter.value) return
+    const revision = refreshRevision, listID = listRequest, detailID = detailRequest
+    const selected = detailOpen.value && !detailLoading.value ? detail.value?.id : undefined
+    refreshing = true
+    try {
+      // Read persisted observations only. Never issue a Telegram probe on a timer.
+      const [rows, current] = await Promise.allSettled([
+        telegramGroupsAPI.list(listParams(page.value), { silent: true }),
+        selected && can('GET', `/${selected}`) ? telegramGroupsAPI.get(selected, { silent: true }) : undefined,
+      ])
+      if (disposed || timer === undefined || hidden() || revision !== refreshRevision || listID !== listRequest || !can('GET')) return
+      const result = rows.status === 'fulfilled' ? rows.value.data?.data : undefined
+      if (result?.page === page.value && Array.isArray(result.items)) {
+        items.value = result.items; total.value = result.total
+      }
+      const snapshot = current.status === 'fulfilled' ? current.value?.data?.data : undefined
+      if (selected && detailID === detailRequest && detailOpen.value && detail.value?.id === selected
+        && snapshot?.id === selected && can('GET', `/${selected}`)) detail.value = snapshot
+      // A failed read keeps its previous evidence, including the original expiration.
+      scheduleRefresh()
+    } finally { refreshing = false }
+  }
   /** Load a validated page; nextPage defaults to the current page. Returns request completion. */
   async function load(nextPage = page.value) {
     const request = ++listRequest
@@ -122,12 +177,13 @@ export function useTelegramGroups() {
     }
     loading.value = true; error.value = ''
     try {
-      const res = await telegramGroupsAPI.list({ page: nextPage, page_size: pageSize.value,
-        bot_instance_id: botFilter.value ? Number(botFilter.value) : undefined,
-        purpose: purposeFilter.value === 'all' ? undefined : purposeFilter.value })
+      const res = await telegramGroupsAPI.list(listParams(nextPage))
       if (request !== listRequest || !can('GET')) return
       if (!Array.isArray(res.data?.data?.items)) throw new Error(t('common.api.responseMissing'))
       items.value = res.data.data.items; total.value = res.data.data.total; page.value = res.data.data.page
+      // Explicit searches and post-action loads also refresh the saved support settings.
+      bindingRevision.value++
+      scheduleRefresh()
     } catch (err) {
       if (request === listRequest) {
         error.value = message(err); items.value = []
@@ -270,7 +326,7 @@ export function useTelegramGroups() {
     } finally { if (!disposed) checkingID.value = null }
   }
   return { can, canList, items, page, pageSize, total, botFilter, purposeFilter, loading, error, load, validFilter, search, resetFilters,
-    detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
+    bindingBusy, bindingRevision, detail, detailOpen, detailLoading, detailError, showDetail, editorOpen, editing, form, formError, conflict,
     enableChecking, enableNotice, toggleEnabled, togglingID, canToggleGroup, toggleGroup,
     saving, checkingID, now, routeChanged, canEnable, valid, openEditor, reloadEditor, save, check }
 }

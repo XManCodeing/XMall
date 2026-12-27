@@ -24,6 +24,16 @@ describe('telegram groups API contracts', () => {
       ['/admin/telegram-bot/groups/1/enable-preview', input, { timeoutMs: 30000 }],
     ])
   })
+  it('keeps background reads silent without adding query parameters or triggering checks', () => {
+    const params = { page: 1, page_size: 20 }
+    telegramGroupsAPI.list(params, { silent: true })
+    telegramGroupsAPI.get(7, { silent: true })
+    expect(mocks.get.mock.calls).toEqual([
+      ['/admin/telegram-bot/groups', { params, silent: true }],
+      ['/admin/telegram-bot/groups/7', { silent: true }],
+    ])
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
   it('uses all seven registered routes through the shared client', () => {
     telegramGroupsAPI.list({ page: 2, page_size: 20, purpose: 'support', bot_instance_id: 2 })
     telegramGroupsAPI.get(1)
@@ -34,7 +44,7 @@ describe('telegram groups API contracts', () => {
     telegramGroupsAPI.saveModule(2, { partition: 'support', expected_version: 9, enabled: true, target_id: 1 })
     expect(mocks.get.mock.calls).toEqual([
       ['/admin/telegram-bot/groups', { params: { page: 2, page_size: 20, purpose: 'support', bot_instance_id: 2 } }],
-      ['/admin/telegram-bot/groups/1'], ['/admin/telegram-bot/instances/2/modules'],
+      ['/admin/telegram-bot/groups/1', undefined], ['/admin/telegram-bot/instances/2/modules'],
     ])
     expect(mocks.post.mock.calls).toEqual([
       ['/admin/telegram-bot/groups', creationInput, { timeoutMs: 30000 }],
