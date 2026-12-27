@@ -8,6 +8,7 @@ import (
 
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
+	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -106,7 +107,7 @@ func (s *Store) ReplaceRoute(ctx context.Context, in c.RecoveryInput) (*c.Recove
 		return nil, c.ErrInvalid
 	}
 	var target d.Target
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
 		var err error
 		if target, err = recoveryTarget(tx, in.TargetID); err != nil {
 			return err
@@ -162,7 +163,7 @@ func replaceRecoveryRoute(tx *gorm.DB, target *d.Target, in c.RecoveryInput) err
 	if err := tx.Create(&d.Route{TargetID: target.ID, RouteVersion: target.RouteVersion + 1, BotInstanceID: in.NewBotID, TelegramChatID: in.NewChatID, EffectiveAt: now}).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&d.Operation{}).Where("target_id = ? AND state = ?", target.ID, "checking").Updates(map[string]any{"state": "superseded", "error_class": "route_changed", "finished_at": now}).Error; err != nil {
+	if err := supersedeChecks(tx, target.ID, "route_changed", now); err != nil {
 		return err
 	}
 	// Scan into a fresh value: SQL NULL must not leave prior pointer timestamps.

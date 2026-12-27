@@ -6,6 +6,7 @@ import (
 
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
+	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -13,8 +14,11 @@ import (
 // SaveChecked saves a freshly probed target atomically. Source version, route and
 // observation sequence are checked under lock; recovery/occupancy use existing Save.
 // No Telegram calls occur in this transaction. Failed checks commit disabled.
-func (s *Store) SaveChecked(ctx context.Context, target *d.Target, version, route, sequence uint64) error {
-	return result(s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+func (s *Store) SaveChecked(ctx context.Context, input *d.Target, version, route, sequence uint64) error {
+	var committed d.Target
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
+		// Save assigns IDs and versions. Never reuse them after a rollback.
+		target := *input
 		if err := s.guardBotRecovery(tx, target.BotInstanceID); err != nil {
 			return err
 		}
@@ -33,14 +37,14 @@ func (s *Store) SaveChecked(ctx context.Context, target *d.Target, version, rout
 			return c.ErrCapability
 		}
 		enabled := target.Enabled
-		if enabled && (observation.State != "ready" || observation.ErrorClass != "" || !observation.IsMember || len(d.MissingCapabilities(*target)) != 0) {
+		if enabled && (observation.State != "ready" || observation.ErrorClass != "" || !observation.IsMember || len(d.MissingCapabilities(target)) != 0) {
 			return c.ErrCapability
 		}
 		// Reuse ordinary route and occupancy transitions, but keep the intermediate
 		// disabled state invisible until this enclosing transaction commits.
 		target.Enabled = false
 		inner := &Store{db: tx, botRecoveryGuard: s.botRecoveryGuard}
-		if err := inner.Save(ctx, target, version, route); err != nil {
+		if err := inner.Save(ctx, &target, version, route); err != nil {
 			return err
 		}
 		var saved d.Target
@@ -62,7 +66,12 @@ func (s *Store) SaveChecked(ctx context.Context, target *d.Target, version, rout
 		if err := tx.Create(&d.Operation{TargetID: saved.ID, RouteVersion: saved.RouteVersion, Sequence: saved.ObservationSeq, Source: "enable", State: observation.State, ErrorClass: observation.ErrorClass, StartedAt: *observation.CheckedAt, FinishedAt: &now}).Error; err != nil {
 			return err
 		}
-		*target = saved
+		committed = saved
 		return nil
-	}))
+	})
+	if err != nil {
+		return result(err)
+	}
+	*input = committed
+	return nil
 }

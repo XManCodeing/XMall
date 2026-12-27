@@ -3,16 +3,19 @@ package gormstore_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
 	a "github.com/XManCodeing/XMall/internal/modules/telegram/groups/application"
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
 	s "github.com/XManCodeing/XMall/internal/modules/telegram/groups/infrastructure/gormstore"
 	r "github.com/XManCodeing/XMall/internal/modules/telegram/runtime/contract"
 	"github.com/glebarez/sqlite"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 type probe struct {
@@ -240,6 +243,139 @@ func TestOccupancyCASAndModulePartitions(t *testing.T) {
 		t.Fatal("instance isolation", err)
 	}
 }
+
+// Simulate a deadlock after each SQL write, when the preceding target changes
+// and any generated ID must be rolled back. A retry must not reissue the probe.
+func TestGroupCheckRetriesDatabaseOnly(t *testing.T) {
+	for _, source := range []string{"periodic", "enable"} {
+		t.Run(source, func(t *testing.T) {
+			svc, _, db, platform := setup(t)
+			var id uint
+			if source == "periodic" {
+				id = create(t, svc).ID
+			}
+			probes, inserts, finishes := 0, 0, 0
+			platform.check = func() { probes++ }
+			failOnce := func(count *int) func(*gorm.DB) {
+				return func(tx *gorm.DB) {
+					if tx.Statement.Table != (d.Operation{}).TableName() {
+						return
+					}
+					*count++
+					if *count == 1 {
+						tx.AddError(&mysql.MySQLError{Number: 1213})
+					}
+				}
+			}
+			if err := db.Callback().Create().After("gorm:create").Register("test:check_insert", failOnce(&inserts)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Callback().Update().After("gorm:update").Register("test:check_finish", failOnce(&finishes)); err != nil {
+				t.Fatal(err)
+			}
+			var detail *c.Detail
+			var err error
+			if source == "periodic" {
+				detail, err = svc.Check(t.Context(), id, 1, 0, source)
+			} else {
+				detail, err = svc.Save(t.Context(), 0, c.Input{Purpose: "support", BotInstanceID: 1, TelegramChatID: "-100123", Enabled: true})
+			}
+			if err != nil || probes != 1 || inserts != 2 || (source == "periodic" && finishes != 2) {
+				t.Fatalf("probes=%d inserts=%d finishes=%d err=%v", probes, inserts, finishes, err)
+			}
+			if detail.Enabled != (source == "enable") || detail.ObservationSeq != 1 || detail.Observation.State != "ready" || len(detail.Routes) != 1 || len(detail.Operations) != 1 {
+				t.Fatalf("unexpected state after rollback: %+v", detail)
+			}
+			if op := detail.Operations[0]; op.Sequence != 1 || op.State != "ready" || op.Source != source || op.FinishedAt == nil {
+				t.Fatal(op)
+			}
+		})
+	}
+}
+
+// The candidate read must not lock a shared index range, even for an empty set.
+func TestGroupCheckOnlyWritesOperationsByID(t *testing.T) {
+	svc, store, db, _ := setup(t)
+	first := create(t, svc)
+	other, err := svc.Save(t.Context(), 0, c.Input{Purpose: "support", BotInstanceID: 2, TelegramChatID: "-100222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	if err := db.Callback().Query().After("gorm:query").Register("test:check_read", func(tx *gorm.DB) {
+		if _, locked := tx.Statement.Clauses["FOR"]; locked && tx.Statement.Table == (d.Operation{}).TableName() {
+			t.Errorf("locking candidate scan: %s", tx.Statement.SQL.String())
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().After("gorm:update").Register("test:check_write", func(tx *gorm.DB) {
+		if tx.Statement.Table == (d.Operation{}).TableName() {
+			writes++
+			_, where, _ := strings.Cut(tx.Statement.SQL.String(), " WHERE ")
+			if !strings.HasPrefix(strings.TrimLeft(where, "("), "id = ? AND ") {
+				t.Errorf("operation range update: %s", tx.Statement.SQL.String())
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	begin := func(id uint, at time.Time) *d.Operation {
+		t.Helper()
+		_, op, err := store.BeginCheck(t.Context(), id, 1, "periodic", 0, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	old := begin(first.ID, now)
+	begin(other.ID, now)
+	if writes != 0 {
+		t.Fatal("empty cleanup still issued an UPDATE")
+	}
+	current := begin(first.ID, now.Add(time.Minute))
+	if writes != 1 || current.Sequence != old.Sequence+1 {
+		t.Fatal("abandoned check was not retired exactly once")
+	}
+	if applied, err := store.FinishCheck(t.Context(), old, d.Observation{State: "ready"}, now); err != nil || applied {
+		t.Fatal("late reply won", applied, err)
+	}
+	_, ops, err := store.History(t.Context(), first.ID)
+	if err != nil || len(ops) != 2 || ops[0].State != "checking" || ops[1].State != "superseded" || ops[1].ErrorClass != "interrupted" {
+		t.Fatal(ops, err)
+	}
+	_, ops, err = store.History(t.Context(), other.ID)
+	if err != nil || len(ops) != 1 || ops[0].State != "checking" {
+		t.Fatal("unrelated bot changed", ops, err)
+	}
+}
+
+func TestGroupCheckConcurrentStarts(t *testing.T) {
+	svc, store, _, _ := setup(t)
+	v := create(t, svc)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	start, results := make(chan struct{}), make(chan error, 2)
+	for _, source := range []string{"manual", "periodic"} {
+		go func() {
+			<-start
+			_, _, err := store.BeginCheck(ctx, v.ID, v.RouteVersion, source, 0, now)
+			results <- err
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if !(a == nil && errors.Is(b, c.ErrBusy) || b == nil && errors.Is(a, c.ErrBusy)) {
+		t.Fatalf("expected one owner and one busy result: %v, %v", a, b)
+	}
+	_, ops, err := store.History(ctx, v.ID)
+	if err != nil || len(ops) != 1 || ops[0].State != "checking" || ops[0].Sequence != 1 {
+		t.Fatal(ops, err)
+	}
+}
+
 func TestOldRouteAndSequenceCannotWin(t *testing.T) {
 	svc, store, _, _ := setup(t)
 	v := create(t, svc)

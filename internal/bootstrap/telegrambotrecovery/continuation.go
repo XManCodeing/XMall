@@ -321,7 +321,8 @@ func checkModules(tx *gorm.DB, snapshot d.Snapshot, moved bool) error {
 // SwitchTarget atomically freezes/replaces exactly one parent-owned route and records its step.
 // The existing group recovery repository preserves history, resets old observations and CASes versions.
 func (backend *Backend) SwitchTarget(ctx context.Context, id uint, version uint64, targetID uint) error {
-	return backend.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Freeze, route replacement and the receipt must retry as one unit.
+	return dblock.Transaction(ctx, backend.db, func(tx *gorm.DB) error {
 		detail, err := ownedTask(ctx, tx, id, version)
 		if err != nil {
 			return err

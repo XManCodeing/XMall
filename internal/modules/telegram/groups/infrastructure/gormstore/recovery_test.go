@@ -165,6 +165,10 @@ func TestRecoveryInterruptedReplaySingleConnection(t *testing.T) {
 	if err != nil || applied {
 		t.Fatal("late old-route response applied", err)
 	}
+	var retired d.Operation
+	if err := db.First(&retired, oldOperation.ID).Error; err != nil || retired.State != "superseded" || retired.ErrorClass != "route_changed" {
+		t.Fatal("late response erased route change", retired, err)
+	}
 	store = s.New(db)
 	replayed, err := store.ReplaceRoute(ctx, replace)
 	if err != nil || replayed.Target.Version != replaced.Target.Version {

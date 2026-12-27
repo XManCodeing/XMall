@@ -626,7 +626,8 @@ var schemaFingerprints = map[int64]string{
 	// Paid-event replay logging only; no model/DDL change. Previous: a3af2faf71fafe2219ac88847601fc0392401b092c8153e4481ec27e786b48f6.
 	// Support-only duty reuses module rows (partition "shop"); no model/DDL change. Previous: 4b4c9fc56d9cd912d162b5902ee7a471780e630ad8148615a3db0f7c398c2755.
 	// Anonymous administrator replies and undelivered notices; no model/DDL change. Previous: 1f039052a9f1a0c21723648ac56b5ad3315533d02b9085a6ef2bb8e87c3da2c2.
-	51: "4573b38995215c8489788c776c487f71a84d1471286b6924c9d7cad9fe78b14c",
+	// Group check locking and contention retries only; no model/DDL change. Previous: 4573b38995215c8489788c776c487f71a84d1471286b6924c9d7cad9fe78b14c.
+	51: "837b31869468400bf552f2dde5496b3df5f1b9e663a153415b127f9e3630e0ee",
 	// v50 records instance-scoped admin reads only, without changing tables or historical data.
 	50: "08e294e4520f0ca44e2b5be931ea20d84d6e6b427914b858e7fa7bc784c17877",
 	// v49 adds target kind and channel visibility to existing Telegram targets.

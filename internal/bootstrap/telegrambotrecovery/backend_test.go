@@ -31,6 +31,7 @@ import (
 	support "github.com/XManCodeing/XMall/internal/modules/telegram/support/domain"
 	"github.com/XManCodeing/XMall/internal/platform/telegramapi"
 	"github.com/glebarez/sqlite"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"io"
 	"net/http"
@@ -1084,10 +1085,24 @@ func TestTargetSwitchCrashRollsBackAtomicReceipt(t *testing.T) {
 	if err != nil || target.BotInstanceID != 1 || target.Version != 2 || target.RouteVersion != 4 || target.RecoveryTaskID != 0 {
 		t.Fatal("partial route commit", target, err)
 	}
+	// A retryable database failure inside the nested replacement must roll
+	// back the outer freeze too, before the receipt and route are retried.
+	injected := false
+	if err := db.Callback().Create().After("gorm:create").Register("route_deadlock", func(tx *gorm.DB) {
+		if !injected && tx.Statement.Table == (groups.Route{}).TableName() {
+			injected = true
+			tx.AddError(&mysql.MySQLError{Number: 1213})
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := New(db).SwitchTarget(ctx, task.ID, task.Version, 10); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if !injected {
+		t.Fatal("replacement did not reach route insert")
 	}
 	target, err = groupstore.New(db).Get(ctx, 10)
 	if err != nil || target.BotInstanceID != 2 || target.Version != 4 || target.RouteVersion != 5 {

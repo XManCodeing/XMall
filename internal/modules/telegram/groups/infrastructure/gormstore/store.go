@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	c "github.com/XManCodeing/XMall/internal/modules/telegram/groups/contract"
 	d "github.com/XManCodeing/XMall/internal/modules/telegram/groups/domain"
+	"github.com/XManCodeing/XMall/internal/platform/database/dblock"
 	"github.com/XManCodeing/XMall/internal/shared/dberror"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 type Store struct {
@@ -153,11 +155,31 @@ func (s *Store) History(ctx context.Context, id uint) ([]d.Route, []d.Operation,
 	}
 	return routes, ops, err
 }
+
+// supersedeChecks runs after locking the target. A locking range scan on the
+// shared state index can block another bot's INSERT even when no rows match.
+// Read candidates without locking, then recheck each row by primary key.
+func supersedeChecks(tx *gorm.DB, targetID uint, reason string, now time.Time) error {
+	var ids []uint
+	if err := tx.Model(&d.Operation{}).Where("target_id = ? AND state = ?", targetID, "checking").Order("id ASC").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := tx.Model(&d.Operation{}).Where("id = ? AND target_id = ? AND state = ?", id, targetID, "checking").
+			Updates(map[string]any{"state": "superseded", "error_class": reason, "finished_at": now}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) BeginCheck(ctx context.Context, id uint, route uint64, source string, actor uint, now time.Time) (*d.Target, *d.Operation, error) {
 	var target d.Target
 	var op d.Operation
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.First(&target, id).Error; err != nil {
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
+		// Lock before establishing the snapshot used to discover unfinished checks.
+		target = d.Target{}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, id).Error; err != nil {
 			return err
 		}
 		if target.RouteVersion != route {
@@ -175,20 +197,26 @@ func (s *Store) BeginCheck(ctx context.Context, id uint, route uint64, source st
 			return c.ErrBusy
 		}
 		// An abandoned read-only check is not a success; restart safely issues a new read.
-		if err := tx.Model(&d.Operation{}).Where("target_id = ? AND state = ?", id, "checking").Updates(map[string]any{"state": "superseded", "error_class": "interrupted", "finished_at": now}).Error; err != nil {
+		if err := supersedeChecks(tx, id, "interrupted", now); err != nil {
 			return err
 		}
 		target.ObservationSeq = seq
 		op = d.Operation{TargetID: id, RouteVersion: route, Sequence: seq, ActorAdminID: actor, Source: source, State: "checking", StartedAt: now}
 		return tx.Create(&op).Error
 	})
-	return &target, &op, result(err)
+	if err != nil {
+		return nil, nil, result(err)
+	}
+	return &target, &op, nil
 }
-func (s *Store) FinishCheck(ctx context.Context, op *d.Operation, obs d.Observation, next time.Time) (bool, error) {
+
+func (s *Store) FinishCheck(ctx context.Context, op *d.Operation, observation d.Observation, next time.Time) (bool, error) {
 	applied := false
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := dblock.Transaction(ctx, s.db, func(tx *gorm.DB) error {
+		applied = false
+		obs := observation
 		var target d.Target
-		if err := tx.First(&target, op.TargetID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&target, op.TargetID).Error; err != nil {
 			return err
 		}
 		if obs.LastSuccessAt == nil {
@@ -197,7 +225,7 @@ func (s *Store) FinishCheck(ctx context.Context, op *d.Operation, obs d.Observat
 		if obs.LastFailureAt == nil {
 			obs.LastFailureAt = target.Observation.LastFailureAt
 		}
-		if target.RouteVersion == op.RouteVersion && target.ObservationSeq == op.Sequence {
+		if target.RouteVersion == op.RouteVersion && target.ObservationSeq == op.Sequence && target.Observation.State == "checking" {
 			target.Observation = obs
 			target.NextCheckAt = next
 			r := tx.Model(&d.Target{}).Where("id = ? AND route_version = ? AND observation_seq = ?", op.TargetID, op.RouteVersion, op.Sequence).Select("obs_route_version", "obs_sequence", "obs_bot_telegram_id", "obs_generation", "obs_chat_type", "obs_channel_visibility", "obs_title", "obs_is_forum", "obs_is_member", "obs_member_status", "obs_can_manage_topics", "obs_can_invite_users", "obs_can_restrict_members", "obs_state", "obs_error_class", "obs_source", "obs_checked_at", "obs_observed_at", "obs_last_success_at", "obs_last_failure_at", "obs_retry_after_seconds", "next_check_at").Updates(&target)
@@ -210,10 +238,19 @@ func (s *Store) FinishCheck(ctx context.Context, op *d.Operation, obs d.Observat
 		if !applied {
 			state = "superseded"
 		}
-		now := time.Now().UTC()
-		return tx.Model(&d.Operation{}).Where("id = ?", op.ID).Updates(map[string]any{"state": state, "error_class": obs.ErrorClass, "finished_at": now}).Error
+		// A late reply must not erase the reason a newer check or route retired this one.
+		r := tx.Model(&d.Operation{}).Where("id = ? AND target_id = ? AND state = ?", op.ID, op.TargetID, "checking").
+			Where(clause.Eq{Column: clause.Column{Name: "sequence"}, Value: op.Sequence}).
+			Updates(map[string]any{"state": state, "error_class": obs.ErrorClass, "finished_at": time.Now().UTC()})
+		if r.Error != nil {
+			return r.Error
+		}
+		if applied && r.RowsAffected != 1 {
+			return c.ErrConflict
+		}
+		return nil
 	})
-	return applied, result(err)
+	return err == nil && applied, result(err)
 }
 func (s *Store) Due(ctx context.Context, bot uint, generation uint64, now time.Time, limit int) ([]d.Target, error) {
 	var rows []d.Target
